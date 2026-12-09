@@ -225,13 +225,29 @@ pub fn mesh_single_chunk(world: &VoxelWorld, chunk_idx: usize) -> ChunkMeshData 
                     sed_acc /= w_total;
                 }
 
-                // Gently add deposited sediment into Dirt/Sand override channel
+                // Ecological succession on deposited sediment:
+                // - Coastal / river mouths -> golden beach sand & alluvial sandbars
+                // - Gentle fertile valleys -> lush regrown grass + moss + rich topsoil
+                // - Moderate talus aprons -> earthy dirt/scree transitioning into vegetation
+                // - High alpine peaks -> wind-drifted snow
                 if sed_acc > 0.02 {
-                    let s = (sed_acc * 0.55).clamp(0.0, 0.65);
-                    if voxel_p.y < world.sea_level + 3.0 {
-                        explicit_w[3] = (explicit_w[3] + s).min(1.0); // Sand
+                    let s = (sed_acc * 0.65).clamp(0.0, 0.78);
+                    let slope_up = normal.y.clamp(0.0, 1.0);
+                    if voxel_p.y < world.sea_level + 4.5 {
+                        explicit_w[3] = (explicit_w[3] + s).min(1.0); // Sand delta / beach
+                    } else if voxel_p.y > world.size_y as f32 * 0.56 && slope_up > 0.62 {
+                        explicit_w[2] = (explicit_w[2] + s * 0.85).min(1.0); // Alpine snow drift
+                    } else if slope_up > 0.74 {
+                        // Fertile valley floor regrows lush grass, moss & topsoil!
+                        explicit_w[0] = (explicit_w[0] + s * 0.62).min(1.0); // Grass
+                        explicit_w[4] = (explicit_w[4] + s * 0.24).min(1.0); // Dirt
+                        explicit_w[5] = (explicit_w[5] + s * 0.18).min(1.0); // Moss
+                    } else if slope_up > 0.54 {
+                        // Gentle talus & riverbanks: dirt + pioneering grass
+                        explicit_w[4] = (explicit_w[4] + s * 0.55).min(1.0); // Dirt
+                        explicit_w[0] = (explicit_w[0] + s * 0.28).min(1.0); // Grass
                     } else {
-                        explicit_w[4] = (explicit_w[4] + s).min(1.0); // Dirt
+                        explicit_w[4] = (explicit_w[4] + s * 0.40).min(1.0); // Talus scree
                     }
                 }
 

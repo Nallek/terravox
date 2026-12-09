@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 
 use crate::render::camera::Camera;
+use crate::render::flora::{
+    build_alpine_pine_mesh, build_broadleaf_tree_mesh, build_fern_shrub_mesh,
+    build_long_grass_mesh, build_wildflower_mesh, scatter_world_flora, FloraInstance,
+    FloraMeshData, FloraVertex,
+};
 use crate::render::palette::{ColorPalette, PaletteUniform};
 use crate::sim::gpu_water::{GpuWaterSim, WaterSpring};
 use crate::voxel::generator::{RegionSelection, RegionShape};
@@ -11,6 +16,13 @@ use crate::voxel::mesher::{ChunkMeshData, TerrainVertex};
 use crate::voxel::world::VoxelWorld;
 
 const SHADOW_MAP_SIZE: u32 = 4096;
+
+fn default_true() -> bool {
+    true
+}
+fn default_flora_density() -> f32 {
+    1.0
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisualParams {
@@ -26,6 +38,10 @@ pub struct VisualParams {
     pub show_water: bool,
     pub infinite_ocean: bool,
     pub show_chunk_grid: bool,
+    #[serde(default = "default_true")]
+    pub show_flora: bool,
+    #[serde(default = "default_flora_density")]
+    pub flora_density: f32,
 }
 
 impl Default for VisualParams {
@@ -43,6 +59,8 @@ impl Default for VisualParams {
             show_water: true,
             infinite_ocean: true,
             show_chunk_grid: false,
+            show_flora: true,
+            flora_density: 1.0,
         }
     }
 }
@@ -86,6 +104,15 @@ pub struct GpuChunkMesh {
     pub index_count: u32,
 }
 
+struct GpuFloraLayer {
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    index_count: u32,
+    inst_buf: Option<wgpu::Buffer>,
+    inst_count: u32,
+    cast_shadow: bool,
+}
+
 struct ScreenTargets {
     width: u32,
     height: u32,
@@ -117,13 +144,16 @@ pub struct SceneRenderer {
     tonemap_bgl: wgpu::BindGroupLayout,
 
     shadow_pipe: wgpu::RenderPipeline,
+    flora_shadow_pipe: wgpu::RenderPipeline,
     sky_pipe: wgpu::RenderPipeline,
     terrain_pipe: wgpu::RenderPipeline,
+    flora_pipe: wgpu::RenderPipeline,
     water_pipe: wgpu::RenderPipeline,
     tonemap_pipe: wgpu::RenderPipeline,
 
     targets: ScreenTargets,
     chunk_meshes: Vec<Option<GpuChunkMesh>>,
+    flora_layers: Vec<GpuFloraLayer>,
 
     water_inner_vb: wgpu::Buffer,
     water_inner_ib: wgpu::Buffer,
@@ -452,6 +482,42 @@ impl SceneRenderer {
             cache: None,
         });
 
+        let flora_shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Flora Shadow Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/flora_shadow.wgsl").into()),
+        });
+        let flora_shadow_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Flora Shadow Pipeline"),
+            layout: Some(&shadow_pl),
+            vertex: wgpu::VertexState {
+                module: &flora_shadow_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[FloraVertex::desc(), FloraInstance::desc()],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 1.5,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Sky Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/sky.wgsl").into()),
@@ -520,6 +586,47 @@ impl SceneRenderer {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 front_face: wgpu::FrontFace::Ccw,
                 cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let flora_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Flora Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/flora.wgsl").into()),
+        });
+        let flora_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Flora Pipeline"),
+            layout: Some(&sky_pl),
+            vertex: wgpu::VertexState {
+                module: &flora_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[FloraVertex::desc(), FloraInstance::desc()],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &flora_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -637,7 +744,35 @@ impl SceneRenderer {
 
         let chunk_meshes = (0..world.chunks.len()).map(|_| None).collect();
 
-        Self {
+        let make_flora_layer = |mesh: FloraMeshData, cast_shadow: bool, label: &str| -> GpuFloraLayer {
+            let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(&mesh.vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(&mesh.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            GpuFloraLayer {
+                vb,
+                ib,
+                index_count: mesh.indices.len() as u32,
+                inst_buf: None,
+                inst_count: 0,
+                cast_shadow,
+            }
+        };
+        let flora_layers = vec![
+            make_flora_layer(build_long_grass_mesh(), false, "Flora LongGrass"),
+            make_flora_layer(build_wildflower_mesh(), false, "Flora Wildflower"),
+            make_flora_layer(build_fern_shrub_mesh(), true, "Flora FernShrub"),
+            make_flora_layer(build_alpine_pine_mesh(), true, "Flora AlpinePine"),
+            make_flora_layer(build_broadleaf_tree_mesh(), true, "Flora BroadleafTree"),
+        ];
+
+        let mut renderer = Self {
             surface_format,
             frame_buf,
             palette_buf,
@@ -651,12 +786,15 @@ impl SceneRenderer {
             water_bg,
             tonemap_bgl,
             shadow_pipe,
+            flora_shadow_pipe,
             sky_pipe,
             terrain_pipe,
+            flora_pipe,
             water_pipe,
             tonemap_pipe,
             targets,
             chunk_meshes,
+            flora_layers,
             water_inner_vb,
             water_inner_ib,
             water_inner_indices,
@@ -664,6 +802,31 @@ impl SceneRenderer {
             water_outer_ib,
             water_outer_indices,
             total_triangles: 0,
+        };
+        renderer.rebuild_flora(device, world, 1.0);
+        renderer
+    }
+
+    pub fn rebuild_flora(&mut self, device: &wgpu::Device, world: &VoxelWorld, density: f32) {
+        let scatter = scatter_world_flora(world, density);
+        let lists: [&[FloraInstance]; 5] = [
+            &scatter.long_grass,
+            &scatter.wildflowers,
+            &scatter.ferns,
+            &scatter.pines,
+            &scatter.broadleaf_trees,
+        ];
+        for (layer, insts) in self.flora_layers.iter_mut().zip(lists.iter()) {
+            layer.inst_count = insts.len() as u32;
+            if insts.is_empty() {
+                layer.inst_buf = None;
+            } else {
+                layer.inst_buf = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Flora Instance Buffer"),
+                    contents: bytemuck::cast_slice(insts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }));
+            }
         }
     }
 
@@ -852,6 +1015,20 @@ impl SceneRenderer {
                 spass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 spass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
+            if visual.show_flora {
+                spass.set_pipeline(&self.flora_shadow_pipe);
+                spass.set_bind_group(0, &self.shadow_pass_bg, &[]);
+                for layer in &self.flora_layers {
+                    if layer.cast_shadow && layer.inst_count > 0 {
+                        if let Some(ibuf) = &layer.inst_buf {
+                            spass.set_vertex_buffer(0, layer.vb.slice(..));
+                            spass.set_vertex_buffer(1, ibuf.slice(..));
+                            spass.set_index_buffer(layer.ib.slice(..), wgpu::IndexFormat::Uint32);
+                            spass.draw_indexed(0..layer.index_count, 0, 0..layer.inst_count);
+                        }
+                    }
+                }
+            }
         }
 
         // 2. Opaque HDR Pass: Sky Dome + Stylized Voxel Terrain
@@ -895,6 +1072,22 @@ impl SceneRenderer {
                 rpass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
                 rpass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 rpass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
+
+            // High-detail GPU-instanced 3D long grass, wildflowers, ferns & swaying trees!
+            if visual.show_flora {
+                rpass.set_pipeline(&self.flora_pipe);
+                rpass.set_bind_group(0, &self.shared_bg, &[]);
+                for layer in &self.flora_layers {
+                    if layer.inst_count > 0 {
+                        if let Some(ibuf) = &layer.inst_buf {
+                            rpass.set_vertex_buffer(0, layer.vb.slice(..));
+                            rpass.set_vertex_buffer(1, ibuf.slice(..));
+                            rpass.set_index_buffer(layer.ib.slice(..), wgpu::IndexFormat::Uint32);
+                            rpass.draw_indexed(0..layer.index_count, 0, 0..layer.inst_count);
+                        }
+                    }
+                }
             }
         }
 

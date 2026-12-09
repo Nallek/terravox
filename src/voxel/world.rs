@@ -280,6 +280,18 @@ impl VoxelWorld {
     }
 
     #[inline]
+    pub fn set_mat(&mut self, x: usize, y: usize, z: usize, mat: VoxelMat) {
+        if x >= self.size_x || y >= self.size_y || z >= self.size_z {
+            return;
+        }
+        let cidx = self.chunk_index(x / CHUNK_SIZE, y / CHUNK_SIZE, z / CHUNK_SIZE);
+        let lidx = Chunk::idx(x % CHUNK_SIZE, y % CHUNK_SIZE, z % CHUNK_SIZE);
+        let chunk = &mut self.chunks[cidx];
+        chunk.mat[lidx] = mat as u8;
+        chunk.dirty = true;
+    }
+
+    #[inline]
     pub fn set_sediment(&mut self, x: usize, y: usize, z: usize, sed: f32) {
         if x >= self.size_x || y >= self.size_y || z >= self.size_z {
             return;
@@ -563,7 +575,14 @@ impl VoxelWorld {
                 let i2 = self.idx_2d(x, z);
                 let wd = water_depths[i2].max(0.0);
                 self.water_depth[i2] = wd;
-                self.flow_wear[i2] = flow_wear[i2].clamp(0.0, 1.0);
+                // Natural ecological recovery: active rushing water builds wear, while dried
+                // gullies slowly heal so grass, moss, dirt & sand naturally recolonize!
+                let incoming_wear = flow_wear[i2].clamp(0.0, 1.0);
+                if wd > 0.035 {
+                    self.flow_wear[i2] = incoming_wear;
+                } else {
+                    self.flow_wear[i2] = (self.flow_wear[i2] * 0.965).min(incoming_wear);
+                }
 
                 let old_h = self.surface_height[i2];
                 let target_h = new_heights[i2].clamp(1.0, (self.size_y - 2) as f32);
@@ -628,6 +647,58 @@ impl VoxelWorld {
 
         if any_changed {
             self.mark_region_dirty(dirty_min, dirty_max);
+        }
+    }
+
+    /// Naturally regrow grass, moss, soil & coastal sand over eroded terrain
+    /// (preserves dramatic bare rock on steep carved cliffs while healing gentle valleys & deltas!)
+    pub fn regrow_biomes(&mut self) {
+        let sx = self.size_x;
+        let sz = self.size_z;
+        for z in 0..sz {
+            for x in 0..sx {
+                let i2 = self.idx_2d(x, z);
+                let h = self.surface_height[i2];
+                let xl = x.saturating_sub(1);
+                let xr = (x + 1).min(sx - 1);
+                let zd = z.saturating_sub(1);
+                let zu = (z + 1).min(sz - 1);
+                let dhx = (self.surface_height[self.idx_2d(xr, z)]
+                    - self.surface_height[self.idx_2d(xl, z)])
+                    * 0.5;
+                let dhz = (self.surface_height[self.idx_2d(x, zu)]
+                    - self.surface_height[self.idx_2d(x, zd)])
+                    * 0.5;
+                let slope_mag = (dhx * dhx + dhz * dhz).sqrt();
+
+                // Gently fade bare rock flow_wear on stable slopes while keeping active stream channels natural
+                let calm = (1.0 - (slope_mag * 0.55).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                self.flow_wear[i2] *= 1.0 - calm * 0.78;
+
+                // Enrich topsoil/sediment in fertile valleys and coastal beaches so mesher & shader regrow
+                // lush grass, moss, dirt & golden sand while steep cliff walls remain chiseled rock!
+                let y_surf = h.round().clamp(1.0, (self.size_y - 2) as f32) as usize;
+                let y_lo = y_surf.saturating_sub(2);
+                let y_hi = (y_surf + 1).min(self.size_y - 1);
+                for y in y_lo..=y_hi {
+                    // Reset any forced bare-rock paint back to Auto biome & boost fertile topsoil on gentle slopes
+                    if self.get_mat(x as i32, y as i32, z as i32) == VoxelMat::Rock && slope_mag < 0.75 {
+                        self.set_mat(x, y, z, VoxelMat::Auto);
+                    }
+                    if slope_mag < 0.70 {
+                        let cur_sed = self.get_sediment(x as i32, y as i32, z as i32);
+                        let target_sed = if h < self.sea_level + 4.5 {
+                            0.65 // Golden beach/delta sand
+                        } else {
+                            (0.45 * calm).max(cur_sed) // Fertile meadow topsoil / grass regrowth
+                        };
+                        self.set_sediment(x, y, z, cur_sed.max(target_sed).min(1.0));
+                    }
+                }
+            }
+        }
+        for c in &mut self.chunks {
+            c.dirty = true;
         }
     }
 

@@ -48,6 +48,7 @@ pub struct UiActions {
     pub step_physics_burst: u32,
     pub step_wind_burst: u32,
     pub bake_physics_to_voxels: bool,
+    pub regrow_biomes: bool,
     pub reset_water_sim: bool,
     pub auto_place_springs: bool,
     pub clear_springs: bool,
@@ -58,6 +59,7 @@ pub struct UiActions {
     pub load_project: bool,
     pub save_screenshot: bool,
     pub sea_level_changed: bool,
+    pub rebuild_flora: bool,
     pub reset_camera: bool,
 }
 
@@ -585,6 +587,15 @@ pub fn build_studio_ui(
                             actions.reset_water_sim = true;
                         }
                     });
+                    if ui
+                        .button(
+                            RichText::new("Regrow Biomes (Grass / Sand / Soil)")
+                                .color(Color32::from_rgb(130, 235, 155)),
+                        )
+                        .clicked()
+                    {
+                        actions.regrow_biomes = true;
+                    }
 
                     ui.separator();
                     ui.checkbox(&mut physics.enable_hydraulic_erosion, "Hydraulic Erosion (Rivers)");
@@ -759,6 +770,19 @@ pub fn build_studio_ui(
                         egui::Slider::new(&mut visual.fog_density, 0.0..=0.004)
                             .text("Atmosphere Fog"),
                     );
+
+                    ui.separator();
+                    ui.label(RichText::new("3D Flora, Long Grass & Trees").strong());
+                    ui.checkbox(&mut visual.show_flora, "Render 3D Grass, Flowers & Trees");
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut visual.flora_density, 0.0..=1.5)
+                                .text("Flora Density"),
+                        )
+                        .changed()
+                    {
+                        actions.rebuild_flora = true;
+                    }
 
                     ui.separator();
                     ui.label(RichText::new("Realistic Water Look").strong());

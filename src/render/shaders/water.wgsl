@@ -82,7 +82,13 @@ fn sample_vel_i(ix: i32, iz: i32) -> vec2<f32> {
     return sim_vel[u32(cx) + u32(cz) * u32(w)].xy;
 }
 
-// Smooth bilinear heightfield & water-depth sampler (eliminates ALL grid stair-stepping!)
+// Check if a discrete sim cell is an elevated inland river/lake (NOT coastal ocean!)
+fn is_elevated_water(s: vec4<f32>, sea: f32) -> bool {
+    return (s.y > 0.035) && ((s.x + s.y) > sea + 0.35);
+}
+
+// Smooth bilinear heightfield & water-depth sampler + exact elevated-river mask
+// (Prevents steep coastal cliffs from EVER falsely triggering the river elevation branch!)
 fn sample_sim_bilinear(xz: vec2<f32>) -> vec4<f32> {
     let max_x = frame.world_info.x - 1.001;
     let max_z = frame.world_info.z - 1.001;
@@ -97,6 +103,40 @@ fn sample_sim_bilinear(xz: vec2<f32>) -> vec4<f32> {
     let s01 = sample_cell_i(x0, z0 + 1);
     let s11 = sample_cell_i(x0 + 1, z0 + 1);
     return mix(mix(s00, s10, fx), mix(s01, s11, fx), fz);
+}
+
+// Returns vec2(elevated_river_weight, elevated_water_surface_y) evaluated per discrete grid corner!
+fn sample_elevated_river(xz: vec2<f32>, sea: f32) -> vec2<f32> {
+    let max_x = frame.world_info.x - 1.001;
+    let max_z = frame.world_info.z - 1.001;
+    let cx = clamp(xz.x, 0.0, max_x);
+    let cz = clamp(xz.y, 0.0, max_z);
+    let x0 = i32(floor(cx));
+    let z0 = i32(floor(cz));
+    let fx = cx - f32(x0);
+    let fz = cz - f32(z0);
+    let s00 = sample_cell_i(x0, z0);
+    let s10 = sample_cell_i(x0 + 1, z0);
+    let s01 = sample_cell_i(x0, z0 + 1);
+    let s11 = sample_cell_i(x0 + 1, z0 + 1);
+
+    let r00 = select(0.0, 1.0, is_elevated_water(s00, sea));
+    let r10 = select(0.0, 1.0, is_elevated_water(s10, sea));
+    let r01 = select(0.0, 1.0, is_elevated_water(s01, sea));
+    let r11 = select(0.0, 1.0, is_elevated_water(s11, sea));
+
+    let w00 = (1.0 - fx) * (1.0 - fz);
+    let w10 = fx * (1.0 - fz);
+    let w01 = (1.0 - fx) * fz;
+    let w11 = fx * fz;
+
+    let rw = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+    let wy_sum = (s00.x + s00.y) * r00 * w00
+        + (s10.x + s10.y) * r10 * w10
+        + (s01.x + s01.y) * r01 * w01
+        + (s11.x + s11.y) * r11 * w11;
+    let wy = select(sea, wy_sum / max(rw, 1e-4), rw > 0.001);
+    return vec2<f32>(rw, wy);
 }
 
 fn sample_vel_bilinear(xz: vec2<f32>) -> vec2<f32> {
@@ -153,42 +193,83 @@ fn gerstner_swell(xz: vec2<f32>, t: f32, amp_scale: f32, depth_factor: f32) -> v
     return vec4<f32>(disp, clamp(crest * 1.4, 0.0, 1.0));
 }
 
+fn hash21(p: vec2<f32>) -> f32 {
+    let p3 = fract(vec3<f32>(p.xyx) * 0.1031);
+    let d = dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * d);
+}
+
+fn hash22(p: vec2<f32>) -> vec2<f32> {
+    let p3 = fract(vec3<f32>(p.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let d = dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy + d);
+}
+
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Multi-octave organic fBM for breaking up surf bands & creating natural wispy turbulent foam!
+fn water_fbm(p: vec2<f32>) -> f32 {
+    var v = 0.0;
+    var a = 0.52;
+    var q = p;
+    for (var i = 0; i < 4; i = i + 1) {
+        v += a * vnoise(q);
+        q = mat2x2<f32>(0.80, 0.60, -0.60, 0.80) * q * 2.07;
+        a *= 0.50;
+    }
+    return v;
+}
+
 // ============================================================================
-// Coastal Wave Refraction & Shoaling Breaker Profile (Real Surf Physics!)
-// Uses smoothed seabed depth D(x,z) so waves bend PARALLEL to every beach & cove,
-// steepen as depth decreases, break into frothy rollers, and surge up the beach!
+// Coastal Wave Refraction & Shoaling Breaker Profile (Organic Broken Surf Physics!)
+// Uses multi-scale fBM phase/set modulation so waves NEVER look like uniform contour stripes:
+// scalloped beach swash tongues, intermittent breaking peaks & glassy unbroken gaps!
 // Returns vec3(vertical_wave_y, breaker_foam_intensity, swash_runup)
 // ============================================================================
 fn coastal_surf_profile(xz: vec2<f32>, sea_depth: f32, t: f32, wave_amp: f32) -> vec3<f32> {
-    // Organic coastline phase distortion so rollers curve naturally instead of looking mechanical
-    let p_warp = sin(xz.x * 0.085 + xz.y * 0.065) * 0.75 + sin(xz.x * -0.14 + xz.y * 0.12) * 0.40;
+    // Rich multi-scale organic coastline & swell-set breakup (zero mechanical parallelism!)
+    let set_macro = water_fbm(xz * 0.042 + vec2<f32>(t * 0.04, -t * 0.03));
+    let lobe_warp = water_fbm(xz * 0.11 + vec2<f32>(-t * 0.06, t * 0.05));
+    let chop_warp = vnoise(xz * 0.28 + vec2<f32>(t * 0.22, -t * 0.18));
+    let p_warp = (set_macro - 0.5) * 3.8 + (lobe_warp - 0.5) * 2.4 + (chop_warp - 0.5) * 1.1;
 
     // Dispersion compression: wavelength shortens as depth D -> 0 (integral of 1/sqrt(D) ~ 2*sqrt(D))
     let d_pos = max(sea_depth, 0.0);
-    let shoal_coord = 2.65 * sqrt(d_pos + 0.18) + p_warp * 0.42;
+    let shoal_coord = 2.55 * sqrt(d_pos + 0.18) + p_warp * 0.65;
 
-    // Primary & secondary surf wave trains marching straight INLAND toward D=0!
-    let ph1 = shoal_coord * 2.55 - t * 2.35;
-    let ph2 = shoal_coord * 4.30 - t * 3.45 + 1.7;
+    // Two out-of-phase cross-refracted surf trains so rollers overlap & break in irregular arcs!
+    let ph1 = shoal_coord * 2.35 - t * 2.25;
+    let ph2 = (shoal_coord + (lobe_warp - 0.5) * 2.8) * 3.85 - t * 3.20 + 1.9;
 
-    // Asymmetric skewed breaking wave profile (steep landward front, gentle seaward back!)
-    let s1 = sin(ph1);
-    let c1 = cos(ph1);
-    let sharp1 = pow(clamp(0.5 + 0.5 * sin(ph1 + 0.48 * c1), 0.0, 1.0), 1.85);
-    let sharp2 = pow(clamp(0.5 + 0.5 * sin(ph2 + 0.35 * cos(ph2)), 0.0, 1.0), 1.65);
+    // Asymmetric skewed breaking wave profile (steep landward front, gentle seaward back)
+    let sharp1 = pow(clamp(0.5 + 0.5 * sin(ph1 + 0.46 * cos(ph1)), 0.0, 1.0), 1.95);
+    let sharp2 = pow(clamp(0.5 + 0.5 * sin(ph2 + 0.34 * cos(ph2)), 0.0, 1.0), 1.75);
+
+    // Intermittent wave-set envelope: some stretches break frothy white while neighbors stay glassy!
+    let set_energy = smoothstep(0.24, 0.78, set_macro * 0.68 + lobe_warp * 0.32);
 
     // Shoaling zone: waves peak between 0.35m and 4.5m depth, then dissipate smoothly in deep ocean
     let shoal_env = smoothstep(0.0, 1.1, d_pos + 0.35) * (1.0 - smoothstep(3.0, 11.0, d_pos));
-    let surf_h = (sharp1 * 0.72 + sharp2 * 0.28 - 0.26) * wave_amp * 1.55 * shoal_env;
+    let surf_h = (sharp1 * 0.72 + sharp2 * 0.28 - 0.26) * wave_amp * 1.55 * shoal_env * (0.55 + 0.55 * set_energy);
 
-    // Breaking roller crest foam: explodes white right where sharp1 crests in shallow surf zone (0.25m..3.2m)!
-    let break_zone = smoothstep(0.05, 0.55, d_pos) * (1.0 - smoothstep(1.8, 4.8, d_pos));
-    let roller_foam = smoothstep(0.54, 0.88, sharp1) * break_zone
-        + smoothstep(0.64, 0.92, sharp2) * break_zone * 0.55;
+    // Breaking roller crest foam: patchy, irregular whitewater plumes instead of continuous stripes!
+    let break_zone = smoothstep(0.08, 0.60, d_pos) * (1.0 - smoothstep(1.9, 4.9, d_pos));
+    let roller_foam = (smoothstep(0.58, 0.90, sharp1) * break_zone * (0.35 + 0.85 * set_energy))
+        + (smoothstep(0.68, 0.94, sharp2) * break_zone * 0.48 * smoothstep(0.32, 0.78, lobe_warp));
 
-    // Swash run-up surge onto the wet sand lip right at the shoreline (d_pos in -0.5..1.2)!
-    let swash_wave = 0.5 + 0.5 * sin(p_warp * 0.8 - t * 2.15);
-    let swash_surge = swash_wave * wave_amp * 0.72 * (1.0 - smoothstep(0.0, 2.2, d_pos));
+    // Scalloped beach swash surge (lobes slide in and pull back organically out of phase!)
+    let swash_phase = (set_macro * 2.6 + lobe_warp * 1.8) - t * 2.05;
+    let swash_wave = 0.5 + 0.5 * sin(swash_phase);
+    let swash_surge = swash_wave * wave_amp * 0.68 * (1.0 - smoothstep(0.0, 2.2, d_pos));
 
     return vec3<f32>(surf_h + swash_surge, clamp(roller_foam, 0.0, 1.0), swash_wave);
 }
@@ -218,38 +299,46 @@ fn vs_main(in: WaterVertIn) -> VsOut {
         let sim_d = s_c.y;
         vel = sample_vel_bilinear(vec2<f32>(gx, gz));
 
-        // KEY SHORELINE FIX (eliminates 100% of sawtooth triangle edges!!):
-        // Keep the coastal ocean plane smoothly extending into the beach up to (sea + 2.5)
-        // so the hardware depth buffer clips the shoreline at exact sub-pixel precision!
-        let coastal_water_y = sea;
-        let dynamic_river_y = h_c + sim_d;
-        let has_dynamic_river = (sim_d > 0.03) && (h_c > sea + 0.25);
+        // KEY SHORELINE FIX (eliminates 100% of sawtooth spikes on BOTH beaches AND vertical sea cliffs!!):
+        // Check elevated mountain river/lake per discrete sim corner BEFORE interpolation so a vertex
+        // halfway up a steep coastal cliff NEVER mixes ocean sim_d with cliff h_c into fake spikes!
+        let riv = sample_elevated_river(vec2<f32>(gx, gz), sea);
+        let has_dynamic_river = riv.x > 0.25;
 
         if (has_dynamic_river) {
-            water_y = dynamic_river_y;
-            depth = sim_d;
-            let sl = sample_sim_bilinear(vec2<f32>(gx - 1.0, gz));
-            let sr = sample_sim_bilinear(vec2<f32>(gx + 1.0, gz));
-            let st = sample_sim_bilinear(vec2<f32>(gx, gz - 1.0));
-            let sb = sample_sim_bilinear(vec2<f32>(gx, gz + 1.0));
-            let wl = select(water_y, sl.x + sl.y, sl.y > 0.02);
-            let wr = select(water_y, sr.x + sr.y, sr.y > 0.02);
-            let wt = select(water_y, st.x + st.y, st.y > 0.02);
-            let wb = select(water_y, sb.x + sb.y, sb.y > 0.02);
+            water_y = riv.y;
+            depth = max(riv.y - h_c, sim_d);
+            let rl = sample_elevated_river(vec2<f32>(gx - 1.0, gz), sea);
+            let rr = sample_elevated_river(vec2<f32>(gx + 1.0, gz), sea);
+            let rt = sample_elevated_river(vec2<f32>(gx, gz - 1.0), sea);
+            let rb = sample_elevated_river(vec2<f32>(gx, gz + 1.0), sea);
+            let wl = select(water_y, rl.y, rl.x > 0.15);
+            let wr = select(water_y, rr.y, rr.x > 0.15);
+            let wt = select(water_y, rt.y, rt.x > 0.15);
+            let wb = select(water_y, rb.y, rb.x > 0.15);
             surf_n = normalize(vec3<f32>(wl - wr, 2.0, wt - wb));
-        } else if (h_c < sea + 3.2) {
-            // Smooth coastal ocean + swash sheet (extends cleanly into sandy beach -> zero sawtooth!)
-            water_y = coastal_water_y;
-            depth = max(sea - h_c, 0.0);
-            let surf = coastal_surf_profile(vec2<f32>(gx, gz), sea - h_c, time, wave_amp);
-            let swell = gerstner_swell(vec2<f32>(gx, gz), time, wave_amp, smoothstep(0.2, 4.5, depth));
-            water_y += swell.y + surf.x;
-            disp_xz = swell.xz;
-            breaker_crest = clamp(surf.y + swell.w * 0.35, 0.0, 1.0);
         } else {
-            // High dry inland mountains: safely tuck below terrain
-            water_y = h_c - 2.5;
-            depth = -2.5;
+            let rl = sample_elevated_river(vec2<f32>(gx - 1.0, gz), sea).x;
+            let rr = sample_elevated_river(vec2<f32>(gx + 1.0, gz), sea).x;
+            let rt = sample_elevated_river(vec2<f32>(gx, gz - 1.0), sea).x;
+            let rb = sample_elevated_river(vec2<f32>(gx, gz + 1.0), sea).x;
+            let near_river = (rl > 0.15 || rr > 0.15 || rt > 0.15 || rb > 0.15);
+
+            if (near_river && h_c > sea + 1.2) {
+                // Tuck dry riverbank skirt neatly below adjacent elevated mountain stream
+                water_y = h_c - 0.55;
+                depth = -0.55;
+            } else {
+                // Smooth flat ocean + coastal surf extending cleanly into BOTH beaches and vertical cliffs!
+                let sea_d = sea - h_c;
+                let coast_env = smoothstep(-2.5, 0.9, sea_d);
+                depth = max(sea_d, 0.0);
+                let surf = coastal_surf_profile(vec2<f32>(gx, gz), sea_d, time, wave_amp);
+                let swell = gerstner_swell(vec2<f32>(gx, gz), time, wave_amp, smoothstep(0.2, 4.5, depth));
+                water_y = sea + (swell.y + surf.x) * coast_env;
+                disp_xz = swell.xz * coast_env;
+                breaker_crest = clamp(surf.y + swell.w * 0.35, 0.0, 1.0) * coast_env;
+            }
         }
     } else {
         let bx = clamp(gx, 0.0, w_f - 1.0);
@@ -279,33 +368,10 @@ fn vs_main(in: WaterVertIn) -> VsOut {
 }
 
 // ============================================================================
-// High-Detail Procedural Waves, Ripples & Cellular Lacy Sea-Foam!
+// High-Detail Procedural Waves, Ripples & Organic Turbulent Sea-Foam!
 // ============================================================================
 
-fn hash21(p: vec2<f32>) -> f32 {
-    let p3 = fract(vec3<f32>(p.xyx) * 0.1031);
-    let d = dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * d);
-}
-
-fn hash22(p: vec2<f32>) -> vec2<f32> {
-    let p3 = fract(vec3<f32>(p.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
-    let d = dot(p3, p3.yzx + 33.33);
-    return fract((p3.xx + p3.yz) * p3.zy + d);
-}
-
-fn vnoise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = hash21(i);
-    let b = hash21(i + vec2<f32>(1.0, 0.0));
-    let c = hash21(i + vec2<f32>(0.0, 1.0));
-    let d = hash21(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-// Fast 2x2 cellular Voronoi webbing for ultra-realistic bubbly lacy sea foam (compiles in <0.5s on FXC!)
+// Fast 2x2 cellular Voronoi webbing with seam-free jitter [0.24..0.76] (heavily domain-warped before use!)
 fn foam_cells(p: vec2<f32>) -> f32 {
     let n = floor(p - 0.5);
     let f = p - n;
@@ -314,7 +380,7 @@ fn foam_cells(p: vec2<f32>) -> f32 {
     for (var j = 0; j <= 1; j = j + 1) {
         for (var i = 0; i <= 1; i = i + 1) {
             let g = vec2<f32>(f32(i), f32(j));
-            let o = hash22(n + g) * 0.82 + 0.09;
+            let o = hash22(n + g) * 0.52 + 0.24;
             let r = g + o - f;
             let d = dot(r, r);
             if (d < md1) {
@@ -549,34 +615,52 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     water_col += pal.sun_color.rgb * (spec_tight + spec_sheen + glitter);
 
     // =========================================================================
-    // ULTRA HIGH-DETAIL CELLULAR LACY SURF FOAM (Shoreline Swash + Breaking Rollers + Rapids!)
+    // ORGANIC TURBULENT SEA-FOAM (Wispy fBM Clouds + Irregular Torn Lace + Scalloped Swash!)
+    // Zero rigid polygon honeycombs or uniform contour bands!
     // =========================================================================
     let surf_now = coastal_surf_profile(pos.xz, pixel_sea_depth, time, wave_amp);
     let speed = length(pixel_vel);
     let slope_steep = clamp(1.0 - macro_n.y, 0.0, 1.0);
 
-    // 2-scale cellular Voronoi bubble webbing (stays razor-sharp even at 5cm zoom!)
-    let foam_adv = pos.xz * 1.35 - pixel_vel * time * 0.22 + vec2<f32>(time * 0.28, -time * 0.22);
-    let f_web_coarse = foam_cells(foam_adv * 0.85 + vec2<f32>(vnoise(pos.xz * 0.6) * 0.9));
-    let f_web_fine = foam_cells(foam_adv * 2.65 + vec2<f32>(-time * 0.35, time * 0.28));
-    let f_patch = vnoise(pos.xz * 0.85 + vec2<f32>(time * 0.30, -time * 0.24));
-    let lacy_web = clamp(f_web_coarse * 0.68 + f_web_fine * 0.48, 0.0, 1.0);
+    // Multi-scale turbulent advection warp that stretches, curls, and breaks up foam naturally!
+    let foam_flow = pos.xz - pixel_vel * time * 0.18 + vec2<f32>(time * 0.22, -time * 0.17);
+    let warp_a = water_fbm(foam_flow * 0.24);
+    let warp_b = water_fbm(foam_flow * 0.24 + vec2<f32>(13.7, 8.3));
+    let turb_vec = (vec2<f32>(warp_a, warp_b) - vec2<f32>(0.5)) * 4.2;
 
-    // 1. Sub-pixel delicate swash lip foam right at the water-sand contact edge (view_thickness -> 0!)
+    // Organic wispy billowing foam clouds (primary foam look!)
+    let cloud_macro = water_fbm((foam_flow + turb_vec * 0.85) * 0.45);
+    let cloud_fine = water_fbm((foam_flow * 1.45 - turb_vec * 0.55) * 1.35 + vec2<f32>(time * 0.18, -time * 0.14));
+    let wispy_foam = smoothstep(0.32, 0.78, cloud_macro * 0.58 + cloud_fine * 0.52);
+
+    // Heavily warped torn bubble lace (only subtle dissolved filaments, NEVER regular hexagons!)
+    let torn_uv = (foam_flow + turb_vec * 1.25) * 0.95;
+    let lace_a = foam_cells(torn_uv + vec2<f32>(cloud_fine * 1.35, -cloud_macro * 1.35));
+    let lace_b = foam_cells(torn_uv * 2.15 + vec2<f32>(-cloud_macro * 1.5, cloud_fine * 1.1));
+    let dissolved_lace = clamp(lace_a * 0.55 + lace_b * 0.45, 0.0, 1.0) * smoothstep(0.30, 0.76, cloud_fine);
+
+    // Macro patch breakup so shoreline swash & surf bands have natural frothy plumes & clear turquoise gaps!
+    let coast_breakup = smoothstep(0.22, 0.80, warp_a * 0.55 + cloud_macro * 0.45);
+    let organic_tex = clamp(wispy_foam * 0.74 + dissolved_lace * 0.46, 0.0, 1.0);
+
+    // 1. Irregular scalloped shoreline swash lip (varies in width & density organically along the sand!)
     let contact_d = min(max(view_thickness, 0.0), pixel_sea_depth + 0.08);
-    let swash_edge = (1.0 - smoothstep(0.0, 0.34, contact_d)) * (1.0 - in.is_outer);
-    let swash_lace = (1.0 - smoothstep(0.05, 1.45, contact_d)) * (1.0 - in.is_outer)
-        * smoothstep(0.28, 0.78, lacy_web * 0.72 + f_patch * 0.42 + surf_now.z * 0.20);
+    let lip_width = 0.16 + coast_breakup * 0.28 + surf_now.z * 0.14;
+    let swash_edge = (1.0 - smoothstep(0.0, lip_width, contact_d)) * (1.0 - in.is_outer)
+        * (0.45 + 0.55 * smoothstep(0.22, 0.68, organic_tex + 0.18));
+    let trail_width = 0.65 + coast_breakup * 1.35;
+    let swash_trail = (1.0 - smoothstep(0.04, trail_width, contact_d)) * (1.0 - in.is_outer)
+        * smoothstep(0.36, 0.84, organic_tex * 0.78 + coast_breakup * 0.34 + surf_now.z * 0.14);
 
-    // 2. Breaking surf wave roller foam (frothy white crest + trailing cellular foam wake!)
+    // 2. Patchy breaking surf roller crests (billowing whitewater plumes + wispy trailing streaks!)
     let roller_crest = surf_now.y * (1.0 - in.is_outer)
-        * smoothstep(0.18, 0.74, f_patch * 0.55 + lacy_web * 0.65);
+        * smoothstep(0.22, 0.78, wispy_foam * 0.75 + dissolved_lace * 0.35 + surf_now.y * 0.25);
 
     // 3. Live GPU river rapids & waterfall whitewater foam
     let rapids_e = smoothstep(0.60, 2.4, speed) * 0.82 + smoothstep(0.07, 0.32, slope_steep) * 0.92;
-    let rapids_foam = clamp(rapids_e * smoothstep(0.22, 0.72, lacy_web * 0.65 + f_patch * 0.45 + rapids_e * 0.25), 0.0, 0.96);
+    let rapids_foam = clamp(rapids_e * smoothstep(0.24, 0.74, wispy_foam * 0.72 + dissolved_lace * 0.35 + rapids_e * 0.25), 0.0, 0.95);
 
-    let total_foam = clamp(swash_edge * 0.82 + swash_lace * 0.78 + roller_crest * 0.92 + rapids_foam, 0.0, 0.97);
+    let total_foam = clamp(swash_edge * 0.78 + swash_trail * 0.68 + roller_crest * 0.92 + rapids_foam, 0.0, 0.95);
 
     // Subtle 3D foam shading (bright sunlit foam tops, cool aquamarine foam undersides!)
     let foam_lit = mix(

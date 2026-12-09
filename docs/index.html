@@ -414,27 +414,27 @@
 
   <main class="container">
     <section class="hero">
-      <div class="eyebrow">Rust &bull; wgpu Compute &bull; 3D Triplanar POM &bull; Coastal Surf Waves &bull; Hydraulic, Thermal &amp; Wind Erosion</div>
-      <h1>Ultra-High-Detail Stylized Worlds with 3D Surface Relief &amp; Breaking Surf</h1>
+      <div class="eyebrow">Rust &bull; wgpu Compute &bull; 3D Instanced Flora &amp; Swaying Grass &bull; Coastal Surf &bull; Multi-Physics Erosion</div>
+      <h1>High-Detail Stylized Worlds with 3D Forests, Swaying Grass &amp; Breaking Surf</h1>
       <p class="subtitle">
-        Build massive regional landscapes in native Rust. Zoom right down to the shoreline for 3D parallax-occluded rock
-        fractures, wind-rippled pebble beaches, grass blades, and shoaling Gerstner surf rollers with lacy cellular foam
-        &mdash; or pull back to simulate live GPU hydraulic, thermal, and aeolian wind erosion and export chunked
+        Build living regional landscapes in native Rust. Zoom down into wind-swept 3D long grass, wildflowers,
+        woodland ferns, alpine conifers, and shoaling coastal surf with organic frothy sea-foam &mdash; sculpt or
+        run live GPU hydraulic, thermal, and wind erosion with natural biome regrowth, then export chunked
         <code>.glb</code> worlds straight to Godot, Unity, Unreal, Blender, or Bevy.
       </p>
 
       <div class="metrics">
         <div class="metric">
-          <div class="val">3D POM</div>
-          <div class="lbl">Triplanar Raymarched Surface Relief</div>
+          <div class="val">100k+</div>
+          <div class="lbl">GPU-Instanced 3D Grass, Flowers &amp; Trees</div>
         </div>
         <div class="metric">
           <div class="val">Surf Sim</div>
-          <div class="lbl">Gerstner Swell, Shoaling &amp; Cellular Foam</div>
+          <div class="lbl">Gerstner Swell, Shoaling &amp; Organic Foam</div>
         </div>
         <div class="metric">
           <div class="val">3-Physics</div>
-          <div class="lbl">Hydraulic, Thermal &amp; Wind GPU Sim</div>
+          <div class="lbl">Hydraulic, Thermal &amp; Wind + Regrowth</div>
         </div>
         <div class="metric">
           <div class="val">.GLB</div>
@@ -453,39 +453,46 @@
 
     <section id="closeup-pom">
       <div class="sec-head">
-        <h2>Close-Up 3D Surface Textures (Triplanar POM) &amp; Coastal Surf Engine</h2>
+        <h2>3D Swaying Flora, High-Detail Trees &amp; Organic Coastal Surf</h2>
         <p>
-          Zooming in activates view-distance <strong>World-Space 3D Triplanar Parallax Occlusion Mapping</strong> with
-          <strong>micro-self-shadowing</strong> (cracked granite slabs, organic beach pebble beds, directional grass blades,
-          and alpine snow sastrugi) paired with a <strong>Coastal Surf &amp; Wave Engine</strong> featuring 6-train 3D Gerstner
-          swell, shallow-water wave refraction &amp; shoaling breakers, beach swash surge, sub-pixel shoreline clipping,
-          chromatic RGB caustics, and 2-scale lacy cellular sea-foam.
+          Over <strong>100,000 GPU-instanced 3D plants</strong> &mdash; 18-blade curved long grass clumps, 6-petal
+          meadow wildflowers, woodland ferns, 9-tier drooping alpine conifers, and branching broadleaf trees &mdash;
+          sway gently in real time along the live wind direction, cast 4096px soft shadows, and automatically regrow
+          over eroded valleys alongside our sub-pixel <strong>Coastal Surf &amp; Wave Engine</strong>.
         </p>
       </div>
 
       <div class="video-card">
         <video src="media/clip_surf_waves.mp4" autoplay loop muted playsinline controls poster="media/closeup_shoreline_surf.png"></video>
         <div class="video-caption">
-          <div><strong>Real-Time Coastal Surf &amp; Shoreline Swash</strong> &mdash; Refracting shoaling rollers, animated cellular foam webbing, 8-octave capillary ripples, and zero sawtooth shoreline edges.</div>
+          <div><strong>Real-Time Coastal Surf &amp; Organic Sea-Foam</strong> &mdash; Multi-scale fBM broken rollers, scalloped beach swash tongues, warped liquid caustics, and zero sawtooth edges on beaches or cliffs.</div>
           <div>Sub-Pixel Depth Clip + 512&sup2; Water Grid</div>
         </div>
       </div>
 
       <div class="stage-grid">
         <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/closeup_shoreline_surf.png" alt="Ultra Close-Up Shoreline Surf, Rippled Sand, Pebbles and Grass" loading="lazy" />
+          <img src="media/closeup_forest_flora.png" alt="Close-Up 3D Forest, Swaying Long Grass, Wildflowers and Ferns" loading="lazy" />
           <div class="shot-meta">
-            <div class="shot-tag">Coastal Surf &amp; 3D Beach Relief</div>
-            <h3>Breaking Surf, Lacy Foam &amp; Pebble Shore</h3>
-            <p>Sub-pixel shoreline clipping removes jagged triangles completely &mdash; showing rolling turquoise breakers, cellular foam webs, wind-rippled sand with 3D pebble clusters, and grass blades.</p>
+            <div class="shot-tag">GPU-Instanced 3D Botanical Flora</div>
+            <h3>Swaying Long Grass, Wildflowers &amp; Trees</h3>
+            <p>18-blade curved grass tufts, 4 wildflower species, woodland ferns, drooping alpine pines, and branching broadleaf canopies swaying in rolling wind gusts with backlit translucency.</p>
           </div>
         </div>
         <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/closeup_cliff_pom.png" alt="Ultra Close-Up 3D Triplanar POM Alpine Cliff and Snow Sastrugi" loading="lazy" />
+          <img src="media/closeup_shoreline_surf.png" alt="Ultra Close-Up Shoreline Surf, Rippled Sand and Organic Foam" loading="lazy" />
           <div class="shot-meta">
-            <div class="shot-tag">3D Triplanar POM + Micro-Self-Shadowing</div>
-            <h3>Fractured Alpine Granite &amp; Snow Sastrugi</h3>
-            <p>Raymarched 3D parallax occlusion carves deep, self-shadowed rock crevices, stratified granite ledges, and wind-sculpted snow ridges directly inside the close-up camera frustum.</p>
+            <div class="shot-tag">Coastal Surf &amp; Silky Beach Relief</div>
+            <h3>Organic Breaking Surf &amp; Rippled Sand</h3>
+            <p>Sub-pixel shoreline clipping removes jagged triangles on both gentle beaches and vertical sea cliffs, paired with turbulent billowing foam clouds and wind-rippled sand.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/closeup_cliff_pom.png" alt="Ultra Close-Up Grazing-Safe 3D Triplanar POM Alpine Cliff" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Seamless 3D Triplanar POM</div>
+            <h3>Sculpted Granite Cliffs &amp; Snow Sastrugi</h3>
+            <p>Grazing-safe 3D triplanar parallax occlusion mapping and micro-self-shadowing sculpt crisp sedimentary granite ledges without stepping artifacts or seam tears.</p>
           </div>
         </div>
       </div>

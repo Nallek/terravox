@@ -195,6 +195,8 @@ impl StudioEngine {
         generate_world(&mut self.world, &self.world_gen);
         let meshes = mesh_dirty_chunks(&mut self.world);
         self.renderer.upload_chunk_meshes(device, &meshes);
+        self.renderer
+            .rebuild_flora(device, &self.world, self.visual.flora_density);
         self.sim.upload_from_world(queue, &self.world, true);
         self.physics.springs = GpuWaterSim::auto_place_mountain_springs(&self.world);
 
@@ -226,6 +228,8 @@ impl StudioEngine {
         );
         let meshes = mesh_dirty_chunks(&mut self.world);
         self.renderer.upload_chunk_meshes(device, &meshes);
+        self.renderer
+            .rebuild_flora(device, &self.world, self.visual.flora_density);
         self.sim
             .upload_from_world(queue, &self.world, self.physics.physics_enabled);
 
@@ -242,6 +246,8 @@ impl StudioEngine {
                 .sync_to_world(device, queue, &mut self.world, Some((self.region.center, max_r)));
             let emeshes = mesh_dirty_chunks(&mut self.world);
             self.renderer.upload_chunk_meshes(device, &emeshes);
+            self.renderer
+                .rebuild_flora(device, &self.world, self.visual.flora_density);
         }
 
         self.ui_state.status_message = format!(
@@ -316,6 +322,10 @@ impl StudioEngine {
                     .sync_to_world(&gpu.device, &gpu.queue, &mut self.world, r_mask);
                 let meshes = mesh_dirty_chunks(&mut self.world);
                 self.renderer.upload_chunk_meshes(&gpu.device, &meshes);
+                if self.sim.total_steps % 24 == 0 {
+                    self.renderer
+                        .rebuild_flora(&gpu.device, &self.world, self.visual.flora_density);
+                }
             }
         }
 
@@ -451,13 +461,46 @@ impl StudioEngine {
                 .sync_to_world(&gpu.device, &gpu.queue, &mut self.world, None);
             let meshes = mesh_dirty_chunks(&mut self.world);
             self.renderer.upload_chunk_meshes(&gpu.device, &meshes);
+            self.renderer
+                .rebuild_flora(&gpu.device, &self.world, self.visual.flora_density);
             self.ui_state.status_message =
                 "Baked GPU eroded surface & flow wear into 3D voxel chunks!".to_string();
+        }
+
+        if actions.regrow_biomes {
+            self.world.push_undo_for_aabb(
+                "Regrow Biomes",
+                glam::IVec3::ZERO,
+                glam::IVec3::new(
+                    self.world.size_x as i32 - 1,
+                    self.world.size_y as i32 - 1,
+                    self.world.size_z as i32 - 1,
+                ),
+            );
+            self.sim
+                .sync_to_world(&gpu.device, &gpu.queue, &mut self.world, None);
+            self.world.regrow_biomes();
+            let meshes = mesh_dirty_chunks(&mut self.world);
+            self.renderer.upload_chunk_meshes(&gpu.device, &meshes);
+            self.renderer
+                .rebuild_flora(&gpu.device, &self.world, self.visual.flora_density);
+            self.ui_state.status_message =
+                "Regrew natural grass, moss, fertile soil, trees & long grass over eroded valleys!"
+                    .to_string();
+        }
+
+        if actions.rebuild_flora {
+            self.renderer
+                .rebuild_flora(&gpu.device, &self.world, self.visual.flora_density);
         }
 
         if actions.reset_water_sim || actions.sea_level_changed {
             self.world.recompute_surface_heights();
             self.sim.upload_from_world(&gpu.queue, &self.world, false);
+            if actions.sea_level_changed {
+                self.renderer
+                    .rebuild_flora(&gpu.device, &self.world, self.visual.flora_density);
+            }
             if actions.reset_water_sim {
                 self.ui_state.status_message = "Reset water & erosion state to current voxel terrain.".to_string();
             }
@@ -479,6 +522,8 @@ impl StudioEngine {
             if let Some(lbl) = self.world.undo() {
                 let meshes = mesh_dirty_chunks(&mut self.world);
                 self.renderer.upload_chunk_meshes(&gpu.device, &meshes);
+                self.renderer
+                    .rebuild_flora(&gpu.device, &self.world, self.visual.flora_density);
                 self.sim
                     .upload_from_world(&gpu.queue, &self.world, self.physics.physics_enabled);
                 self.ui_state.status_message = format!("Undid: {}", lbl);
@@ -488,6 +533,8 @@ impl StudioEngine {
             if let Some(lbl) = self.world.redo() {
                 let meshes = mesh_dirty_chunks(&mut self.world);
                 self.renderer.upload_chunk_meshes(&gpu.device, &meshes);
+                self.renderer
+                    .rebuild_flora(&gpu.device, &self.world, self.visual.flora_density);
                 self.sim
                     .upload_from_world(&gpu.queue, &self.world, self.physics.physics_enabled);
                 self.ui_state.status_message = format!("Redid: {}", lbl);
@@ -1119,6 +1166,115 @@ fn run_headless_verification(out_dir: &PathBuf) -> Result<(), String> {
     renderer.render_to_png(&device, &queue, &p1, &camera, &world, &visual, &region, &[], 1.8)?;
     println!("Saved {}", p1.display());
 
+    // Ultra close-up material & shoreline verification at 100% Detail!
+    let mut vis_hi = visual.clone();
+    vis_hi.detail = 1.0;
+
+    // Close-up A: Steep cliff rock face at 100% detail
+    let mut rock_pt = Vec3::new(140.0, 42.0, 120.0);
+    let mut best_rock = 0.0f32;
+    for z in (30..world.size_z - 30).step_by(3) {
+        for x in (30..world.size_x - 30).step_by(3) {
+            let h = world.surface_height[world.idx_2d(x, z)];
+            if h > world.sea_level + 10.0 && h < world.snow_line + 4.0 {
+                let hx = world.surface_height[world.idx_2d(x + 1, z)] - world.surface_height[world.idx_2d(x - 1, z)];
+                let hz = world.surface_height[world.idx_2d(x, z + 1)] - world.surface_height[world.idx_2d(x, z - 1)];
+                let s = (hx * hx + hz * hz).sqrt();
+                if s > best_rock {
+                    best_rock = s;
+                    rock_pt = Vec3::new(x as f32, h, z as f32);
+                }
+            }
+        }
+    }
+    let mut c_rock = camera.clone();
+    c_rock.target = rock_pt;
+    c_rock.yaw = 0.4;
+    c_rock.pitch = 0.35;
+    c_rock.distance = 22.0;
+    renderer.render_to_png(&device, &queue, &out_dir.join("verify_closeup_rock.png"), &c_rock, &world, &vis_hi, &region, &[], 2.0)?;
+
+    // Close-up B: Meadow grass at 100% detail
+    let mut grass_pt = Vec3::new(128.0, world.sea_level + 12.0, 145.0);
+    let mut best_grass = 999.0f32;
+    for z in (40..world.size_z - 40).step_by(3) {
+        for x in (40..world.size_x - 40).step_by(3) {
+            let h = world.surface_height[world.idx_2d(x, z)];
+            if h > world.sea_level + 8.0 && h < world.snow_line - 12.0 {
+                let hx = world.surface_height[world.idx_2d(x + 1, z)] - world.surface_height[world.idx_2d(x - 1, z)];
+                let hz = world.surface_height[world.idx_2d(x, z + 1)] - world.surface_height[world.idx_2d(x, z - 1)];
+                let s = (hx * hx + hz * hz).sqrt();
+                if s < best_grass {
+                    best_grass = s;
+                    grass_pt = Vec3::new(x as f32, h, z as f32);
+                }
+            }
+        }
+    }
+    let mut c_grass = camera.clone();
+    c_grass.target = grass_pt;
+    c_grass.yaw = 0.2;
+    c_grass.pitch = 0.52;
+    c_grass.distance = 18.0;
+    renderer.render_to_png(&device, &queue, &out_dir.join("verify_closeup_grass.png"), &c_grass, &world, &vis_hi, &region, &[], 2.4)?;
+
+    // Close-up C: Sandy beach & organic surf waves at 100% detail
+    let mut beach_pt = Vec3::new(128.0, world.sea_level, 195.0);
+    let mut best_beach = 999.0f32;
+    for z in (40..world.size_z - 35).step_by(2) {
+        for x in (40..world.size_x - 40).step_by(2) {
+            let h = world.surface_height[world.idx_2d(x, z)];
+            if (h - world.sea_level).abs() < 0.7 {
+                let hx = world.surface_height[world.idx_2d(x + 1, z)] - world.surface_height[world.idx_2d(x - 1, z)];
+                let hz = world.surface_height[world.idx_2d(x, z + 1)] - world.surface_height[world.idx_2d(x, z - 1)];
+                let s = (hx * hx + hz * hz).sqrt();
+                if s < best_beach {
+                    best_beach = s;
+                    beach_pt = Vec3::new(x as f32, world.sea_level, z as f32);
+                }
+            }
+        }
+    }
+    let mut c_beach = camera.clone();
+    c_beach.target = beach_pt;
+    c_beach.yaw = 0.15;
+    c_beach.pitch = 0.62;
+    c_beach.distance = 22.0;
+    renderer.render_to_png(&device, &queue, &out_dir.join("verify_closeup_sand_surf.png"), &c_beach, &world, &vis_hi, &region, &[], 2.8)?;
+
+    // Close-up D: Steep rocky coastal cliff meeting ocean (verify ZERO sawtooth water spikes!)
+    let mut cliff_water_pt = beach_pt;
+    let mut best_cw = 0.0f32;
+    for z in (35..world.size_z - 35).step_by(2) {
+        for x in (35..world.size_x - 35).step_by(2) {
+            let h = world.surface_height[world.idx_2d(x, z)];
+            if (h - world.sea_level).abs() < 1.2 {
+                let hx = world.surface_height[world.idx_2d(x + 1, z)] - world.surface_height[world.idx_2d(x - 1, z)];
+                let hz = world.surface_height[world.idx_2d(x, z + 1)] - world.surface_height[world.idx_2d(x, z - 1)];
+                let s = (hx * hx + hz * hz).sqrt();
+                if s > best_cw {
+                    best_cw = s;
+                    cliff_water_pt = Vec3::new(x as f32, world.sea_level + 1.0, z as f32);
+                }
+            }
+        }
+    }
+    let mut c_cw = camera.clone();
+    c_cw.target = cliff_water_pt;
+    c_cw.yaw = 0.55;
+    c_cw.pitch = 0.50;
+    c_cw.distance = 20.0;
+    renderer.render_to_png(&device, &queue, &out_dir.join("verify_closeup_cliff_water.png"), &c_cw, &world, &vis_hi, &region, &[], 2.8)?;
+
+    // Close-up E: Meadow & Forest Grove showing 3D swaying long grass, wildflowers, ferns & trees!
+    let mut c_forest = camera.clone();
+    c_forest.target = grass_pt + Vec3::new(0.0, 2.5, 0.0);
+    c_forest.yaw = 0.35;
+    c_forest.pitch = 0.24;
+    c_forest.distance = 28.0;
+    renderer.render_to_png(&device, &queue, &out_dir.join("verify_closeup_forest.png"), &c_forest, &world, &vis_hi, &region, &[], 2.4)?;
+    println!("Saved 5 ultra-closeup material, shoreline & 3D flora verification shots!");
+
     // 2. Select a region & "Put a Volcano/Mountain Peak here!"
     region.active = true;
     region.center = Vec3::new(150.0, world.sea_level, 138.0);
@@ -1137,6 +1293,7 @@ fn run_headless_verification(out_dir: &PathBuf) -> Result<(), String> {
     apply_region_stamp(&mut world, &region, &stamp, world_gen.snow_line_ratio);
     let rmeshes = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &rmeshes);
+    renderer.rebuild_flora(&device, &world, visual.flora_density);
     sim.upload_from_world(&queue, &world, false);
     println!(
         "Region Mountain regeneration + dirty chunk remesh: {:.1} ms ({} dirty chunks)",
@@ -1160,6 +1317,7 @@ fn run_headless_verification(out_dir: &PathBuf) -> Result<(), String> {
     sim.sync_to_world(&device, &queue, &mut world, None);
     let emeshes = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &emeshes);
+    renderer.rebuild_flora(&device, &world, visual.flora_density);
     println!(
         "200 GPU shallow-water + erosion steps + voxel sync in {:.1} ms",
         t3.elapsed().as_secs_f32() * 1000.0
@@ -1400,6 +1558,40 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     )?;
     println!("Rendered closeup_cliff_pom.png at {:?}", cliff_pt);
 
+    // Ultra Close-Up 3: High-Detail 3D Forest, Swaying Long Grass, Wildflowers & Woodland Ferns!
+    let mut meadow_pt = Vec3::new(225.0, world.sea_level + 12.0, 215.0);
+    let mut best_meadow = 999.0f32;
+    for z in (120..260).step_by(4) {
+        for x in (110..275).step_by(4) {
+            let h = world.surface_height[world.idx_2d(x, z)];
+            if h > world.sea_level + 8.0 && h < world.snow_line - 12.0 {
+                let hx = world.surface_height[world.idx_2d(x + 1, z)] - world.surface_height[world.idx_2d(x - 1, z)];
+                let hz = world.surface_height[world.idx_2d(x, z + 1)] - world.surface_height[world.idx_2d(x, z - 1)];
+                let sl = (hx * hx + hz * hz).sqrt();
+                if sl < best_meadow {
+                    best_meadow = sl;
+                    meadow_pt = Vec3::new(x as f32, h + 2.2, z as f32);
+                }
+            }
+        }
+    }
+    let mut c_forest = Camera::new(meadow_pt, width as f32 / height as f32);
+    c_forest.yaw = 0.42;
+    c_forest.pitch = 0.22;
+    c_forest.distance = 26.0;
+    renderer.render_to_png(
+        &device,
+        &queue,
+        &out_dir.join("closeup_forest_flora.png"),
+        &c_forest,
+        &world,
+        &vis_surf,
+        &region,
+        &[],
+        2.6,
+    )?;
+    println!("Rendered closeup_forest_flora.png at {:?}", meadow_pt);
+
     // Clip 1: 120-frame (4s @ 30fps) sweeping aerial showcase flyover across bay, stone arch, highland lake & alpine peaks!
     for f in 0..120u32 {
         let t = f as f32 / 120.0;
@@ -1442,6 +1634,7 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     apply_region_stamp(&mut world, &region, &stamp, world_gen.snow_line_ratio);
     let rmeshes = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &rmeshes);
+    renderer.rebuild_flora(&device, &world, visual.flora_density);
     sim.upload_from_world(&queue, &world, true);
     println!(
         "Region Mountain regeneration + dirty remesh: {:.1} ms ({} dirty chunks)",
@@ -1535,6 +1728,7 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     generate_world(&mut world, &world_gen);
     let m_close = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &m_close);
+    renderer.rebuild_flora(&device, &world, visual.flora_density);
     sim.upload_from_world(&queue, &world, true);
     visual = VisualParams::default();
     visual.sun_azimuth_deg = 24.0;
@@ -1572,6 +1766,7 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     generate_world(&mut world, &world_gen);
     let m5 = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &m5);
+    renderer.rebuild_flora(&device, &world, 0.28);
     sim.upload_from_world(&queue, &world, true);
     visual.palette = ColorPalette::RedCanyon;
     visual.detail = 0.92;
@@ -1629,6 +1824,7 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     generate_world(&mut world, &world_gen);
     let m6 = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &m6);
+    renderer.rebuild_flora(&device, &world, 1.0);
     sim.upload_from_world(&queue, &world, true);
     visual.palette = ColorPalette::TropicalAtoll;
     visual.sun_azimuth_deg = 40.0;
