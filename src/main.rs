@@ -295,7 +295,9 @@ impl StudioEngine {
             );
             self.frames_since_voxel_sync += 1;
             if self.physics.auto_sync_voxels
-                && (self.physics.enable_hydraulic_erosion || self.physics.enable_thermal_erosion)
+                && (self.physics.enable_hydraulic_erosion
+                    || self.physics.enable_thermal_erosion
+                    || self.physics.enable_wind_erosion)
                 && self.frames_since_voxel_sync >= 14
             {
                 self.frames_since_voxel_sync = 0;
@@ -374,6 +376,39 @@ impl StudioEngine {
                     "Fast Non-Physics Procedural Mode active (instant sculpting & region stamps)."
                         .to_string();
             }
+        }
+
+        if actions.step_wind_burst > 0 {
+            let mut wind_phys = self.physics.clone();
+            wind_phys.physics_enabled = true;
+            wind_phys.enable_hydraulic_erosion = false;
+            wind_phys.enable_thermal_erosion = false;
+            wind_phys.enable_wind_erosion = true;
+            wind_phys.rain_rate = 0.0;
+            self.sim.step(
+                &gpu.device,
+                &gpu.queue,
+                &self.world,
+                &wind_phys,
+                &self.region,
+                actions.step_wind_burst,
+            );
+            let r_mask = if self.physics.simulate_region_only && self.region.active {
+                Some((
+                    self.region.center,
+                    self.region.radius_x.max(self.region.radius_z) + 4.0,
+                ))
+            } else {
+                None
+            };
+            self.sim
+                .sync_to_world(&gpu.device, &gpu.queue, &mut self.world, r_mask);
+            let meshes = mesh_dirty_chunks(&mut self.world);
+            self.renderer.upload_chunk_meshes(&gpu.device, &meshes);
+            self.ui_state.status_message = format!(
+                "Ran +{} GPU Aeolian Wind Erosion steps ({:.0}° wind)",
+                actions.step_wind_burst, self.physics.wind_azimuth_deg
+            );
         }
 
         if actions.step_physics_burst > 0 {
@@ -1162,8 +1197,10 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
 
     let frames_orbit_dir = out_dir.join("frames_orbit");
     let frames_phys_dir = out_dir.join("frames_physics");
+    let frames_wind_dir = out_dir.join("frames_wind");
     std::fs::create_dir_all(&frames_orbit_dir).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&frames_phys_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&frames_wind_dir).map_err(|e| e.to_string())?;
 
     let width = 1280u32;
     let height = 720u32;
@@ -1213,6 +1250,7 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     );
 
     let mut visual = VisualParams::default();
+    visual.detail = 0.90;
     let mut camera = Camera::new(
         Vec3::new(192.0, 32.0, 185.0),
         width as f32 / height as f32,
@@ -1224,7 +1262,38 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     let mut region = RegionSelection::default();
     region.active = false;
 
-    // Shot 1: Hero Sweeping Coastal & Alpine Region (384x112x384, Non-Physics)
+    // Render 3-Level Detail Slider Comparison (same camera angle, varying geometry + shader fidelity!)
+    let mut c_detail = camera.clone();
+    c_detail.target = Vec3::new(195.0, 34.0, 170.0);
+    c_detail.yaw = 0.28;
+    c_detail.pitch = 0.24;
+    c_detail.distance = 190.0;
+    for &(d_val, fname) in &[
+        (0.15f32, "detail_015_smooth.png"),
+        (0.55f32, "detail_055_balanced.png"),
+        (1.00f32, "detail_100_high_fidelity.png"),
+    ] {
+        let mut dg = WorldGenParams::default();
+        dg.detail = d_val;
+        generate_world(&mut world, &dg);
+        let dm = mesh_dirty_chunks(&mut world);
+        renderer.upload_chunk_meshes(&device, &dm);
+        sim.upload_from_world(&queue, &world, true);
+        visual.detail = d_val;
+        renderer.render_to_png(&device, &queue, &out_dir.join(fname), &c_detail, &world, &visual, &region, &[], 2.2)?;
+        println!("Rendered {} (detail={:.2})", fname, d_val);
+    }
+
+    // Regenerate Hero High-Fidelity World (detail = 0.90)
+    world_gen = WorldGenParams::default();
+    world_gen.detail = 0.90;
+    visual.detail = 0.90;
+    generate_world(&mut world, &world_gen);
+    let mh = mesh_dirty_chunks(&mut world);
+    renderer.upload_chunk_meshes(&device, &mh);
+    sim.upload_from_world(&queue, &world, true);
+
+    // Shot 1: Hero High-Fidelity Sweeping Coastal & Alpine Region
     renderer.render_to_png(
         &device,
         &queue,
@@ -1236,7 +1305,7 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
         &[],
         2.0,
     )?;
-    println!("Rendered 01_alpine_fjord.png (Sweeping Coastal & Alpine Region)");
+    println!("Rendered 01_alpine_fjord.png (High-Fidelity Regional)");
 
     // Clip 1: 120-frame (4s @ 30fps) sweeping aerial showcase flyover across bay, stone arch, highland lake & alpine peaks!
     for f in 0..120u32 {
@@ -1395,13 +1464,14 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     )?;
     println!("Rendered 04_coastal_arch_water.png (Golden-Hour Water Reflections & Alpine Bay)");
 
-    // Shot 5: Stratified Red Canyon Highlands (Grand Vista)
+    // Shot 5 + Clip 3: GPU Aeolian Wind Erosion Timelapse on Stratified Red Canyon!
     world_gen = WorldGenParams {
         preset: WorldPreset::CanyonHighlands,
         seed: 2048,
-        mountain_height: 1.25,
-        terrace_strength: 0.56,
-        overhang_strength: 0.35,
+        mountain_height: 1.22,
+        detail: 0.92,
+        terrace_strength: 0.54,
+        overhang_strength: 0.38,
         sea_level_ratio: 0.25,
         snow_line_ratio: 0.99,
         ..Default::default()
@@ -1411,14 +1481,46 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     renderer.upload_chunk_meshes(&device, &m5);
     sim.upload_from_world(&queue, &world, true);
     visual.palette = ColorPalette::RedCanyon;
+    visual.detail = 0.92;
     visual.sun_azimuth_deg = 28.0;
-    visual.sun_elevation_deg = 23.0;
+    visual.sun_elevation_deg = 21.0;
+    visual.wind_azimuth_deg = 32.0;
     camera.target = Vec3::new(192.0, 38.0, 192.0);
     camera.yaw = 0.65;
-    camera.pitch = 0.42;
-    camera.distance = 280.0;
-    renderer.render_to_png(&device, &queue, &out_dir.join("05_red_canyon.png"), &camera, &world, &visual, &region, &[], 2.5)?;
-    println!("Rendered 05_red_canyon.png");
+    camera.pitch = 0.38;
+    camera.distance = 255.0;
+
+    let mut wind_phys = PhysicsParams::default();
+    wind_phys.physics_enabled = true;
+    wind_phys.enable_hydraulic_erosion = false;
+    wind_phys.enable_thermal_erosion = true;
+    wind_phys.enable_wind_erosion = true;
+    wind_phys.rain_rate = 0.0;
+    wind_phys.thermal_rate = 0.14;
+    wind_phys.wind_azimuth_deg = 32.0;
+    wind_phys.wind_strength = 1.65;
+    wind_phys.wind_erosion_rate = 0.65;
+    wind_phys.wind_deposition_rate = 0.72;
+
+    for f in 0..105u32 {
+        if f >= 12 {
+            sim.step(&device, &queue, &world, &wind_phys, &region, 3);
+            if (f - 12) % 3 == 0 {
+                sim.sync_to_world(&device, &queue, &mut world, None);
+                let wm = mesh_dirty_chunks(&mut world);
+                renderer.upload_chunk_meshes(&device, &wm);
+            }
+        }
+        let mut cw = camera.clone();
+        cw.yaw = 0.56 + (f as f32 / 105.0) * 0.36;
+        let fp = frames_wind_dir.join(format!("frame_{:04}.png", f));
+        renderer.render_to_png(&device, &queue, &fp, &cw, &world, &visual, &region, &[], f as f32 * 0.05)?;
+    }
+    sim.sync_to_world(&device, &queue, &mut world, None);
+    let wm_final = mesh_dirty_chunks(&mut world);
+    renderer.upload_chunk_meshes(&device, &wm_final);
+    renderer.render_to_png(&device, &queue, &out_dir.join("05_red_canyon.png"), &camera, &world, &visual, &region, &[], 5.2)?;
+    println!("Rendered 05_red_canyon.png + 105 GPU Wind Erosion frames");
 
     // Shot 6: Tropical Lagoon Archipelago
     world_gen = WorldGenParams {

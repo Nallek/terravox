@@ -42,6 +42,7 @@ pub struct WorldGenParams {
     pub seed: u32,
     pub mountain_height: f32,
     pub roughness: f32,
+    pub detail: f32,
     pub terrace_strength: f32,
     pub overhang_strength: f32,
     pub sea_level_ratio: f32,
@@ -54,11 +55,12 @@ impl Default for WorldGenParams {
             preset: WorldPreset::ScenicRegion,
             seed: 4219,
             mountain_height: 1.0,
-            roughness: 0.48,
+            roughness: 0.52,
+            detail: 0.82,
             terrace_strength: 0.14,
-            overhang_strength: 0.28,
+            overhang_strength: 0.34,
             sea_level_ratio: 0.24,
-            snow_line_ratio: 0.67,
+            snow_line_ratio: 0.66,
         }
     }
 }
@@ -382,27 +384,83 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Gentle 3-tap separable polish [1, 6, 1]/8 — removes micro-jaggies while preserving crisp alpine ridges!
-fn polish_heightfield(h: &mut [f32], sx: usize, sz: usize, passes: usize) {
-    let mut tmp = vec![0.0f32; sx * sz];
-    for _ in 0..passes {
-        tmp.par_chunks_mut(sx).enumerate().for_each(|(z, row)| {
-            let base = z * sx;
-            for x in 0..sx {
-                let xm1 = x.saturating_sub(1);
-                let xp1 = (x + 1).min(sx - 1);
-                row[x] = (h[base + xm1] + 6.0 * h[base + x] + h[base + xp1]) * 0.125;
-            }
-        });
-        h.par_chunks_mut(sx).enumerate().for_each(|(z, row)| {
-            let zm1 = z.saturating_sub(1) * sx;
-            let z0 = z * sx;
-            let zp1 = (z + 1).min(sz - 1) * sx;
-            for x in 0..sx {
-                row[x] = (tmp[zm1 + x] + 6.0 * tmp[z0 + x] + tmp[zp1 + x]) * 0.125;
-            }
-        });
+/// Blendable 3-tap polish: full smoothing at low detail, preserves crisp crags & ridges at high detail!
+fn polish_heightfield(h: &mut [f32], sx: usize, sz: usize, strength: f32) {
+    let k = strength.clamp(0.0, 1.0);
+    if k <= 0.01 {
+        return;
     }
+    let mut tmp = vec![0.0f32; sx * sz];
+    tmp.par_chunks_mut(sx).enumerate().for_each(|(z, row)| {
+        let base = z * sx;
+        for x in 0..sx {
+            let xm1 = x.saturating_sub(1);
+            let xp1 = (x + 1).min(sx - 1);
+            let avg = (h[base + xm1] + 6.0 * h[base + x] + h[base + xp1]) * 0.125;
+            row[x] = h[base + x] + (avg - h[base + x]) * k;
+        }
+    });
+    h.par_chunks_mut(sx).enumerate().for_each(|(z, row)| {
+        let zm1 = z.saturating_sub(1) * sx;
+        let z0 = z * sx;
+        let zp1 = (z + 1).min(sz - 1) * sx;
+        for x in 0..sx {
+            let avg = (tmp[zm1 + x] + 6.0 * tmp[z0 + x] + tmp[zp1 + x]) * 0.125;
+            row[x] = tmp[z0 + x] + (avg - tmp[z0 + x]) * k;
+        }
+    });
+}
+
+/// Analytical multi-scale geological micro-sculpting (chiseled rock crags, erosion rills & strata shelves)
+fn apply_high_fidelity_micro_sculpt(
+    h: &mut [f32],
+    sx: usize,
+    sz: usize,
+    sea: f32,
+    max_h: f32,
+    detail: f32,
+    seed: u32,
+) {
+    let d = detail.clamp(0.0, 1.0);
+    if d <= 0.04 {
+        return;
+    }
+    let src = h.to_vec();
+    h.par_chunks_mut(sx).enumerate().for_each(|(z, row)| {
+        let zm = z.saturating_sub(1) * sx;
+        let z0 = z * sx;
+        let zp = (z + 1).min(sz - 1) * sx;
+        for x in 0..sx {
+            let cur = src[z0 + x];
+            if cur <= sea - 2.0 {
+                continue;
+            }
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(sx - 1);
+            let dhx = (src[z0 + xp] - src[z0 + xm]) * 0.5;
+            let dhz = (src[zp + x] - src[zm + x]) * 0.5;
+            let slope = (dhx * dhx + dhz * dhz).sqrt();
+
+            // Slope-guided crags & alpine erosion rills (gentle beaches stay silky, mountain spurs get crisp!)
+            let above_sea = smoothstep(sea + 0.5, sea + 9.0, cur);
+            let slope_m = smoothstep(0.16, 0.82, slope);
+
+            let fx = x as f32;
+            let fz = z as f32;
+            // Mid-scale chiseled crag outcrops
+            let crag = (soft_ridged2(fx * 0.042, fz * 0.042, seed.wrapping_add(613), 3, 0.52) - 0.38) * 3.8;
+            // Fine drainage rill ribs oriented across slopes
+            let rill_warp = fbm2(fx * 0.032, fz * 0.032, seed.wrapping_add(733), 2, 0.5) * 4.0;
+            let rill_u = fx * 0.11 + rill_warp;
+            let rill_v = fz * 0.11 - rill_warp * 0.7;
+            let rills = (soft_ridged2(rill_u, rill_v, seed.wrapping_add(821), 2, 0.5) - 0.45) * 1.9;
+            // Subtle crisp hillside undulation so even meadows have natural organic mounds
+            let meadow_micro = fbm2(fx * 0.068, fz * 0.068, seed.wrapping_add(919), 3, 0.5) * 1.15;
+
+            let delta = ((crag + rills) * slope_m + meadow_micro * (0.35 + 0.65 * slope_m)) * above_sea * d;
+            row[x] = (cur + delta).clamp(3.0, max_h);
+        }
+    });
 }
 
 // ============================================================================
@@ -412,6 +470,7 @@ fn polish_heightfield(h: &mut [f32], sx: usize, sz: usize, passes: usize) {
 pub fn generate_world(world: &mut VoxelWorld, params: &WorldGenParams) {
     world.sea_level = (world.size_y as f32) * params.sea_level_ratio.clamp(0.08, 0.55);
     world.snow_line = (world.size_y as f32) * params.snow_line_ratio.clamp(0.35, 0.99);
+    world.detail = params.detail.clamp(0.0, 1.0);
     world.undo_stack.clear();
     world.redo_stack.clear();
 
@@ -595,8 +654,11 @@ pub fn generate_world(world: &mut VoxelWorld, params: &WorldGenParams) {
             *lake_surf_out = lake_surf;
         });
 
-    // 1 light 3-tap polish pass smooths micro-jaggies while preserving crisp alpine silhouettes!
-    polish_heightfield(&mut height_map, sx, sz, 1);
+    // Inject multi-scale geological crags & erosion rills proportional to Detail slider,
+    // and apply adaptive polish (smooth at low detail, razor-crisp at high detail!)
+    let max_h = (sy as f32) * 0.89;
+    apply_high_fidelity_micro_sculpt(&mut height_map, sx, sz, sea, max_h, params.detail, params.seed);
+    polish_heightfield(&mut height_map, sx, sz, (1.0 - params.detail * 0.72).clamp(0.12, 1.0));
 
     world.rock_hardness.copy_from_slice(&hardness_map);
     world.water_depth.fill(0.0);
@@ -955,8 +1017,17 @@ pub fn apply_region_stamp(
         }
     }
 
-    // Gentle polish pass on the stamped heightfield for silky integration
-    polish_heightfield(&mut target_h, bw, bd, 1);
+    // High-fidelity crags + gentle polish on the stamped heightfield
+    apply_high_fidelity_micro_sculpt(
+        &mut target_h,
+        bw,
+        bd,
+        sea,
+        (sy as f32) - 5.0,
+        world.detail * params.roughness.clamp(0.25, 1.0),
+        seed,
+    );
+    polish_heightfield(&mut target_h, bw, bd, (1.0 - world.detail * 0.7).clamp(0.15, 0.95));
 
     for z in min_z..=max_z {
         for x in min_x..=max_x {

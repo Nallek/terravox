@@ -141,6 +141,7 @@ pub struct VoxelWorld {
     pub voxel_scale: f32,
     pub sea_level: f32,
     pub snow_line: f32,
+    pub detail: f32,
     pub chunks: Vec<Chunk>,
 
     // 2D surface fields (size_x * size_z) synced with GPU water/erosion sim
@@ -173,6 +174,7 @@ impl VoxelWorld {
             voxel_scale: 1.0,
             sea_level: (size_y as f32) * 0.24,
             snow_line: (size_y as f32) * 0.68,
+            detail: 0.82,
             chunks: (0..total_chunks).map(|_| Chunk::new_air()).collect(),
             surface_height: vec![0.0; area],
             water_depth: vec![0.0; area],
@@ -318,9 +320,9 @@ impl VoxelWorld {
         c0 + (c1 - c0) * fz
     }
 
-    /// Wider smooth central-difference SDF gradient for artifact-free, silky lighting normals
+    /// Adaptive central-difference SDF gradient: crisp high-frequency normals at high detail, silky at low detail
     pub fn sample_gradient(&self, p: Vec3) -> Vec3 {
-        let eps = 1.15;
+        let eps = 1.28 - self.detail.clamp(0.0, 1.0) * 0.64;
         let gx = self.sample_sdf_trilinear(p + Vec3::new(eps, 0.0, 0.0))
             - self.sample_sdf_trilinear(p - Vec3::new(eps, 0.0, 0.0));
         let gy = self.sample_sdf_trilinear(p + Vec3::new(0.0, eps, 0.0))

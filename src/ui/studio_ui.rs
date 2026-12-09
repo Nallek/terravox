@@ -46,6 +46,7 @@ pub struct UiActions {
     pub regenerate_region_with_erosion: bool,
     pub toggle_physics_mode: Option<bool>,
     pub step_physics_burst: u32,
+    pub step_wind_burst: u32,
     pub bake_physics_to_voxels: bool,
     pub reset_water_sim: bool,
     pub auto_place_springs: bool,
@@ -211,6 +212,26 @@ pub fn build_studio_ui(
                 if ui.button("Reset Cam").clicked() {
                     actions.reset_camera = true;
                 }
+
+                ui.separator();
+                ui.label(RichText::new("Detail").size(12.0).color(Color32::from_rgb(255, 206, 105)));
+                if ui
+                    .add(
+                        egui::Slider::new(&mut visual.detail, 0.0..=1.0)
+                            .show_value(false)
+                            .fixed_decimals(2),
+                    )
+                    .on_hover_text("Live Surface & Geometry Fidelity (0 = Smooth Stylized, 1 = Ultra High-Fidelity)")
+                    .changed()
+                {
+                    world_gen.detail = visual.detail;
+                }
+                ui.label(
+                    RichText::new(format!("{:.0}%", visual.detail * 100.0))
+                        .monospace()
+                        .size(11.5)
+                        .color(Color32::from_rgb(255, 206, 105)),
+                );
 
                 // Right-aligned live performance stats
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -475,6 +496,15 @@ pub fn build_studio_ui(
                         egui::Slider::new(&mut world_gen.roughness, 0.15..=0.9)
                             .text("Terrain Roughness"),
                     );
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut world_gen.detail, 0.0..=1.0)
+                                .text("Fidelity / Detail"),
+                        )
+                        .changed()
+                    {
+                        visual.detail = world_gen.detail;
+                    }
                     ui.add(
                         egui::Slider::new(&mut world_gen.terrace_strength, 0.0..=0.85)
                             .text("Stylized Terracing"),
@@ -559,6 +589,7 @@ pub fn build_studio_ui(
                     ui.separator();
                     ui.checkbox(&mut physics.enable_hydraulic_erosion, "Hydraulic Erosion (Rivers)");
                     ui.checkbox(&mut physics.enable_thermal_erosion, "Thermal Erosion (Talus Scree)");
+                    ui.checkbox(&mut physics.enable_wind_erosion, "Wind Erosion (Aeolian Dunes & Scour)");
                     ui.checkbox(&mut physics.auto_sync_voxels, "Live Carve 3D Voxel Mesh");
                     ui.checkbox(
                         &mut physics.simulate_region_only,
@@ -597,6 +628,33 @@ pub fn build_studio_ui(
                         egui::Slider::new(&mut physics.talus_angle, 0.4..=2.2)
                             .text("Angle of Repose"),
                     );
+
+                    ui.separator();
+                    ui.label(RichText::new("Aeolian Wind Erosion (GPU)").strong());
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut physics.wind_azimuth_deg, 0.0..=360.0)
+                                .text("Wind Direction (°)"),
+                        )
+                        .changed()
+                    {
+                        visual.wind_azimuth_deg = physics.wind_azimuth_deg;
+                    }
+                    ui.add(
+                        egui::Slider::new(&mut physics.wind_strength, 0.1..=2.5)
+                            .text("Wind Speed"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut physics.wind_erosion_rate, 0.05..=1.5)
+                            .text("Wind Abrasion"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut physics.wind_deposition_rate, 0.05..=1.5)
+                            .text("Dune / Drift Deposit"),
+                    );
+                    if ui.button("Wind Erosion Burst (+80 Steps)").clicked() {
+                        actions.step_wind_burst = 80;
+                    }
 
                     ui.separator();
                     ui.label(
@@ -688,6 +746,15 @@ pub fn build_studio_ui(
                         egui::Slider::new(&mut visual.stylization, 0.0..=1.0)
                             .text("Stylized Shading"),
                     );
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut visual.detail, 0.0..=1.0)
+                                .text("Surface Fidelity"),
+                        )
+                        .changed()
+                    {
+                        world_gen.detail = visual.detail;
+                    }
                     ui.add(
                         egui::Slider::new(&mut visual.fog_density, 0.0..=0.004)
                             .text("Atmosphere Fog"),

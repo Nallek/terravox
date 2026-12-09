@@ -20,6 +20,7 @@ pub struct PhysicsParams {
     pub running: bool,
     pub enable_hydraulic_erosion: bool,
     pub enable_thermal_erosion: bool,
+    pub enable_wind_erosion: bool,
     pub simulate_region_only: bool,
     pub substeps_per_frame: u32,
     pub dt: f32,
@@ -31,6 +32,10 @@ pub struct PhysicsParams {
     pub deposition_rate: f32,
     pub thermal_rate: f32,
     pub talus_angle: f32,
+    pub wind_azimuth_deg: f32,
+    pub wind_strength: f32,
+    pub wind_erosion_rate: f32,
+    pub wind_deposition_rate: f32,
     pub auto_sync_voxels: bool,
     pub springs: Vec<WaterSpring>,
 }
@@ -42,6 +47,7 @@ impl Default for PhysicsParams {
             running: true,
             enable_hydraulic_erosion: true,
             enable_thermal_erosion: true,
+            enable_wind_erosion: true,
             simulate_region_only: false,
             substeps_per_frame: 3,
             dt: 0.08,
@@ -53,6 +59,10 @@ impl Default for PhysicsParams {
             deposition_rate: 0.36,
             thermal_rate: 0.28,
             talus_angle: 1.25,
+            wind_azimuth_deg: 35.0,
+            wind_strength: 1.20,
+            wind_erosion_rate: 0.42,
+            wind_deposition_rate: 0.55,
             auto_sync_voxels: true,
             springs: Vec::new(),
         }
@@ -84,6 +94,8 @@ struct SimUniforms {
 
     region_rect: [f32; 4],
     region_extra: [f32; 4],
+    wind_params: [f32; 4],
+    wind_extra: [f32; 4],
     springs: [[f32; 4]; 16],
 }
 
@@ -95,16 +107,18 @@ pub struct GpuWaterSim {
     state_b: wgpu::Buffer,
     flux_buf: wgpu::Buffer,
     pub vel_wear: wgpu::Buffer,
+    wind_buf: wgpu::Buffer,
     readback_state: wgpu::Buffer,
     readback_vel: wgpu::Buffer,
 
-    bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
 
     pipe_inflow: wgpu::ComputePipeline,
     pipe_flux: wgpu::ComputePipeline,
     pipe_erosion: wgpu::ComputePipeline,
     pipe_advect: wgpu::ComputePipeline,
+    pipe_wind_erode: wgpu::ComputePipeline,
+    pipe_wind_advect: wgpu::ComputePipeline,
 
     pub total_steps: u64,
     sim_time: f32,
@@ -150,6 +164,12 @@ impl GpuWaterSim {
             usage: storage_usage,
             mapped_at_creation: false,
         });
+        let wind_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Sim Wind Aeolian Buffer"),
+            size: vec4_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         let readback_state = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Sim Readback State"),
@@ -181,6 +201,7 @@ impl GpuWaterSim {
                 storage_entry(2, false),
                 storage_entry(3, false),
                 storage_entry(4, false),
+                storage_entry(5, false),
             ],
         });
 
@@ -208,11 +229,15 @@ impl GpuWaterSim {
                     binding: 4,
                     resource: vel_wear.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wind_buf.as_entire_binding(),
+                },
             ],
         });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Erosion & Shallow-Water Compute Shader"),
+            label: Some("Hydraulic, Thermal & Wind Erosion Compute Shader"),
             source: wgpu::ShaderSource::Wgsl(
                 include_str!("../render/shaders/erosion_sim.wgsl").into(),
             ),
@@ -239,6 +264,8 @@ impl GpuWaterSim {
         let pipe_flux = make_pipe("step_flux");
         let pipe_erosion = make_pipe("step_erosion");
         let pipe_advect = make_pipe("step_advect_thermal");
+        let pipe_wind_erode = make_pipe("step_wind_erode");
+        let pipe_wind_advect = make_pipe("step_wind_advect");
 
         Self {
             width,
@@ -248,21 +275,21 @@ impl GpuWaterSim {
             state_b,
             flux_buf,
             vel_wear,
+            wind_buf,
             readback_state,
             readback_vel,
-            bind_group_layout,
             bind_group,
             pipe_inflow,
             pipe_flux,
             pipe_erosion,
             pipe_advect,
+            pipe_wind_erode,
+            pipe_wind_advect,
             total_steps: 0,
             sim_time: 0.0,
         }
     }
 
-    /// Upload current VoxelWorld surface heights, sea water depth, and rock hardness to GPU.
-    /// If `preserve_dynamic_water` is true, retains existing perched lakes/rivers above sea level.
     pub fn upload_from_world(
         &mut self,
         queue: &wgpu::Queue,
@@ -290,20 +317,20 @@ impl GpuWaterSim {
         queue.write_buffer(&self.state_b, 0, bytemuck::cast_slice(&state_data));
         queue.write_buffer(&self.vel_wear, 0, bytemuck::cast_slice(&vel_data));
         queue.write_buffer(&self.flux_buf, 0, bytemuck::cast_slice(&zeros));
+        queue.write_buffer(&self.wind_buf, 0, bytemuck::cast_slice(&zeros));
         if !preserve_dynamic_water {
             self.total_steps = 0;
         }
     }
 
-    /// Seed attractive natural mountain springs on high peaks so rivers flow immediately when physics turns on
     pub fn auto_place_mountain_springs(world: &VoxelWorld) -> Vec<WaterSpring> {
         let mut peaks: Vec<(f32, f32, f32)> = Vec::new();
-        let step = 12usize;
-        let margin = 20usize;
+        let step = 14usize;
+        let margin = 24usize;
         for z in (margin..(world.size_z.saturating_sub(margin))).step_by(step) {
             for x in (margin..(world.size_x.saturating_sub(margin))).step_by(step) {
                 let h = world.surface_height[world.idx_2d(x, z)];
-                if h > world.sea_level + 16.0 {
+                if h > world.sea_level + 18.0 {
                     peaks.push((h, x as f32, z as f32));
                 }
             }
@@ -315,13 +342,13 @@ impl GpuWaterSim {
             let p = Vec2::new(x, z);
             if springs
                 .iter()
-                .all(|s: &WaterSpring| Vec2::new(s.x, s.z).distance(p) > 48.0)
+                .all(|s: &WaterSpring| Vec2::new(s.x, s.z).distance(p) > 64.0)
             {
                 springs.push(WaterSpring {
                     x,
                     z,
-                    radius: 4.5,
-                    rate: 0.75,
+                    radius: 5.0,
+                    rate: 0.72,
                 });
                 if springs.len() >= 3 {
                     break;
@@ -331,7 +358,6 @@ impl GpuWaterSim {
         springs
     }
 
-    /// Execute `substeps` iterations of shallow-water + hydraulic/thermal erosion on GPU
     pub fn step(
         &mut self,
         device: &wgpu::Device,
@@ -358,12 +384,19 @@ impl GpuWaterSim {
         if region.shape == RegionShape::Box {
             flags |= 8;
         }
+        if params.enable_wind_erosion {
+            flags |= 16;
+        }
 
         let mut springs_arr = [[0.0f32; 4]; 16];
         let spring_count = params.springs.len().min(16);
         for (i, sp) in params.springs.iter().take(16).enumerate() {
             springs_arr[i] = [sp.x, sp.z, sp.radius, sp.rate];
         }
+
+        let wind_rad = params.wind_azimuth_deg.to_radians();
+        let wind_dx = wind_rad.cos();
+        let wind_dz = wind_rad.sin();
 
         let wg_x = (self.width + 7) / 8;
         let wg_y = (self.depth + 7) / 8;
@@ -393,6 +426,13 @@ impl GpuWaterSim {
                 region.radius_z,
             ],
             region_extra: [region.feather, self.sim_time, 0.0, 0.0],
+            wind_params: [
+                wind_dx,
+                wind_dz,
+                params.wind_strength,
+                params.wind_erosion_rate,
+            ],
+            wind_extra: [params.wind_deposition_rate, 0.0, 0.0, 0.0],
             springs: springs_arr,
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
@@ -420,6 +460,14 @@ impl GpuWaterSim {
 
                 cpass.set_pipeline(&self.pipe_advect);
                 cpass.dispatch_workgroups(wg_x, wg_y, 1);
+
+                if params.enable_wind_erosion {
+                    cpass.set_pipeline(&self.pipe_wind_erode);
+                    cpass.dispatch_workgroups(wg_x, wg_y, 1);
+
+                    cpass.set_pipeline(&self.pipe_wind_advect);
+                    cpass.dispatch_workgroups(wg_x, wg_y, 1);
+                }
             }
             self.total_steps += 1;
         }
@@ -427,7 +475,6 @@ impl GpuWaterSim {
         queue.submit(Some(encoder.finish()));
     }
 
-    /// Read back GPU simulation heights, water depths, and flow wear and apply to the 3D VoxelWorld
     pub fn sync_to_world(
         &self,
         device: &wgpu::Device,

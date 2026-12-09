@@ -18,6 +18,8 @@ pub struct VisualParams {
     pub sun_azimuth_deg: f32,
     pub sun_elevation_deg: f32,
     pub stylization: f32,
+    pub detail: f32,
+    pub wind_azimuth_deg: f32,
     pub fog_density: f32,
     pub wave_height: f32,
     pub water_clarity: f32,
@@ -32,7 +34,9 @@ impl Default for VisualParams {
             palette: ColorPalette::AlpineMeadow,
             sun_azimuth_deg: 42.0,
             sun_elevation_deg: 24.0,
-            stylization: 0.60,
+            stylization: 0.58,
+            detail: 0.84,
+            wind_azimuth_deg: 35.0,
             fog_density: 0.00072,
             wave_height: 0.24,
             water_clarity: 1.25,
@@ -812,7 +816,12 @@ impl SceneRenderer {
                 camera.near,
                 camera.far,
             ],
-            env_extra: [world.snow_line * world.voxel_scale, 0.0, 0.0, 0.0],
+            env_extra: [
+                world.snow_line * world.voxel_scale,
+                visual.detail.clamp(0.0, 1.0),
+                visual.wind_azimuth_deg.to_radians().cos(),
+                visual.wind_azimuth_deg.to_radians().sin(),
+            ],
             spring_markers,
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));

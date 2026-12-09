@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Terravox Studio — Procedural Voxel Terrain &amp; GPU Water Showcase</title>
+  <title>Terravox Studio — High-Fidelity Procedural Voxel Terrain, GPU Water &amp; Wind/Hydraulic Erosion</title>
   <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
   <style>
     :root {
@@ -41,7 +41,7 @@
       position: sticky;
       top: 0;
       z-index: 50;
-      background: rgba(11, 15, 23, 0.84);
+      background: rgba(11, 15, 23, 0.86);
       backdrop-filter: blur(14px);
       border-bottom: 1px solid var(--border);
     }
@@ -73,8 +73,8 @@
     .nav-links {
       display: flex;
       align-items: center;
-      gap: 20px;
-      font-size: 0.92rem;
+      gap: 18px;
+      font-size: 0.9rem;
     }
     .nav-links a { color: var(--muted); font-weight: 500; }
     .nav-links a:hover { color: var(--text); text-decoration: none; }
@@ -88,7 +88,7 @@
     }
 
     .hero {
-      padding: 56px 0 36px;
+      padding: 54px 0 34px;
       text-align: center;
     }
 
@@ -101,7 +101,7 @@
       border: 1px solid var(--border);
       background: rgba(56, 217, 240, 0.08);
       color: var(--accent);
-      font-size: 0.8rem;
+      font-size: 0.79rem;
       font-weight: 600;
       letter-spacing: 0.05em;
       text-transform: uppercase;
@@ -109,7 +109,7 @@
     }
 
     h1 {
-      font-size: clamp(2.1rem, 4.5vw, 3.5rem);
+      font-size: clamp(2.05rem, 4.4vw, 3.45rem);
       line-height: 1.1;
       letter-spacing: -0.025em;
       margin-bottom: 16px;
@@ -119,7 +119,7 @@
     }
 
     .subtitle {
-      max-width: 760px;
+      max-width: 790px;
       margin: 0 auto 28px;
       color: var(--muted);
       font-size: clamp(0.98rem, 1.5vw, 1.12rem);
@@ -130,7 +130,7 @@
       grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
       gap: 12px;
       margin: 0 auto 36px;
-      max-width: 900px;
+      max-width: 920px;
     }
 
     .metric {
@@ -140,7 +140,7 @@
       padding: 14px 16px;
     }
     .metric .val {
-      font-size: 1.38rem;
+      font-size: 1.35rem;
       font-weight: 800;
       color: var(--accent);
       font-variant-numeric: tabular-nums;
@@ -183,7 +183,7 @@
     }
 
     .sec-head {
-      margin-bottom: 24px;
+      margin-bottom: 22px;
     }
     .sec-head h2 {
       font-size: clamp(1.5rem, 2.8vw, 2.1rem);
@@ -191,14 +191,91 @@
     }
     .sec-head p {
       color: var(--muted);
-      max-width: 720px;
+      max-width: 760px;
+    }
+
+    /* Interactive Detail / Fidelity Slider Card */
+    .detail-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5);
+    }
+    .detail-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #070b11;
+      overflow: hidden;
+    }
+    .detail-stage img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transition: opacity 0.08s linear;
+    }
+    .detail-badge {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      background: rgba(10, 15, 24, 0.82);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: var(--gold);
+    }
+    .detail-controls {
+      padding: 18px 22px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+    }
+    .detail-controls input[type="range"] {
+      flex: 1 1 260px;
+      accent-color: var(--gold);
+      height: 6px;
+      cursor: pointer;
+    }
+    .preset-pills {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .preset-pill {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .preset-pill:hover, .preset-pill.active {
+      background: rgba(255, 203, 87, 0.16);
+      border-color: var(--gold);
+      color: var(--gold);
+    }
+
+    .dual-video-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 20px;
     }
 
     .stage-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
       gap: 18px;
-      margin-top: 24px;
+      margin-top: 22px;
     }
 
     .shot-card {
@@ -295,7 +372,6 @@
       font-size: 0.86rem;
     }
 
-    /* Lightbox */
     .lightbox {
       position: fixed;
       inset: 0;
@@ -326,78 +402,112 @@
     <div class="container nav">
       <div class="brand">TERRAVOX <span>STUDIO</span></div>
       <div class="nav-links">
-        <a href="#workflow">Region &amp; Physics</a>
-        <a href="#viewer-3d">3D GLB Viewer</a>
+        <a href="#detail-slider">Detail Slider</a>
+        <a href="#physics">Water &amp; Wind Sim</a>
+        <a href="#viewer-3d">3D GLB</a>
         <a href="#gallery">Biomes</a>
-        <a href="#architecture">Tech</a>
-        <a class="btn-gh" href="https://github.com/Nallek/terravox" target="_blank" rel="noopener">View on GitHub</a>
+        <a class="btn-gh" href="https://github.com/Nallek/terravox" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </header>
 
   <main class="container">
     <section class="hero">
-      <div class="eyebrow">Rust &bull; wgpu Compute &bull; Smooth Voxel SDF &bull; glTF 2.0 Export</div>
-      <h1>Procedural Voxel Worlds with Real-Time GPU Water &amp; Erosion</h1>
+      <div class="eyebrow">Rust &bull; wgpu Compute &bull; High-Fidelity Voxel SDF &bull; Hydraulic, Thermal &amp; Wind Erosion</div>
+      <h1>High-Fidelity Stylized Worlds with Live GPU Water &amp; Wind Erosion</h1>
       <p class="subtitle">
-        A high-performance desktop terrain studio for game &amp; 3D projects. Sculpt true 3D overhangs and stone arches,
-        select any region to regenerate a mountain, volcano, or canyon on the spot, toggle live GPU hydraulic/thermal
-        erosion and flowing rivers, and export chunked <code>.glb</code> worlds straight to Godot, Unity, Unreal, Blender, or Bevy.
+        Build massive regional landscapes in native Rust. Dial fidelity live from smooth painterly hills to razor-crisp
+        craggy peaks, select any region to regenerate a mountain or canyon on the spot, simulate real-time GPU hydraulic,
+        thermal, and aeolian wind erosion, and export chunked <code>.glb</code> worlds straight to Godot, Unity, Unreal, Blender, or Bevy.
       </p>
 
       <div class="metrics">
         <div class="metric">
           <div class="val">16.5M</div>
-          <div class="lbl">384&times;112&times;384 Voxel Region (up to 512&sup2;)</div>
+          <div class="lbl">384&times;112&times;384 Region (up to 512&sup2;)</div>
+        </div>
+        <div class="metric">
+          <div class="val">3-Physics</div>
+          <div class="lbl">Hydraulic, Thermal &amp; Wind GPU Sim</div>
         </div>
         <div class="metric">
           <div class="val">4K PCF</div>
-          <div class="lbl">16-Tap Rotated Soft Shadows</div>
-        </div>
-        <div class="metric">
-          <div class="val">GPU Sim</div>
-          <div class="lbl">Shallow-Water &amp; Erosion Compute</div>
+          <div class="lbl">16-Tap Soft Shadows &amp; Micro-AO</div>
         </div>
         <div class="metric">
           <div class="val">.GLB</div>
-          <div class="lbl">Chunked Nodes + Water Mesh</div>
+          <div class="lbl">Chunked Meshes + Water Surface</div>
         </div>
       </div>
 
       <div class="video-card">
         <video src="media/clip_turntable.mp4" autoplay loop muted playsinline controls poster="media/01_alpine_fjord.png"></video>
         <div class="video-caption">
-          <div><strong>360&deg; Regional Flyover</strong> &mdash; 384&times;112&times;384 smooth Surface Nets voxel region, continuous sub-pixel biome blending, 4K shadows, and reflective wet water.</div>
-          <div>Rendered on RTX 3060 Ti (1280&times;720 @ 30fps)</div>
+          <div><strong>360&deg; High-Fidelity Regional Flyover</strong> &mdash; Multi-scale chiseled crags, triplanar rock strata, 4K shadows, and glossy reflective coastal water.</div>
+          <div>RTX 3060 Ti (1280&times;720 @ 30fps)</div>
         </div>
       </div>
     </section>
 
-    <section id="workflow">
+    <section id="detail-slider">
       <div class="sec-head">
-        <h2>Region Regeneration &amp; Live GPU Physics Simulation</h2>
+        <h2>Interactive Fidelity / Detail Slider</h2>
         <p>
-          Select any feathered region on your terrain to stamp a new feature ("put a mountain here") in ~40ms, then
-          switch from fast procedural mode into live WGSL shallow-water fluid &amp; hydraulic/thermal erosion to watch
-          mountain springs carve canyons, fill perched lakes, and rush down into the sea.
+          Drag the slider below to preview Terravox's live <strong>Detail</strong> control &mdash; seamlessly blending both
+          3D voxel geometric crags/erosion rills and 3-band triplanar normal relief, cavity micro-AO, and foliage texture from smooth minimalist to ultra high-fidelity.
         </p>
       </div>
 
-      <div class="video-card">
-        <video src="media/clip_physics_erosion.mp4" autoplay loop muted playsinline controls poster="media/02_region_mountain.png"></video>
-        <div class="video-caption">
-          <div><strong>Live Timelapse:</strong> Region Selection Ring &rarr; Mountain Peak Regeneration &rarr; GPU Shallow-Water Rivers &amp; Hydraulic/Thermal Erosion.</div>
-          <div>Real-time voxel SDF carving + whitewater rapids foam</div>
+      <div class="detail-card">
+        <div class="detail-stage">
+          <img id="img-d15" src="media/detail_015_smooth.png" alt="Detail 15% Smooth" style="opacity: 0;" />
+          <img id="img-d55" src="media/detail_055_balanced.png" alt="Detail 55% Balanced" style="opacity: 0;" />
+          <img id="img-d100" src="media/detail_100_high_fidelity.png" alt="Detail 100% High Fidelity" style="opacity: 1;" />
+          <div class="detail-badge" id="detail-label">Detail: 100% &mdash; Ultra High-Fidelity</div>
+        </div>
+        <div class="detail-controls">
+          <strong style="color: var(--gold); font-size: 0.92rem;">Fidelity</strong>
+          <input type="range" id="detail-range" min="15" max="100" value="100" />
+          <div class="preset-pills">
+            <button class="preset-pill" onclick="setDetail(15)">15% Smooth</button>
+            <button class="preset-pill" onclick="setDetail(55)">55% Balanced</button>
+            <button class="preset-pill active" onclick="setDetail(100)">100% Ultra Fidelity</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="physics">
+      <div class="sec-head">
+        <h2>Region Regeneration + GPU Hydraulic, Thermal &amp; Wind Erosion</h2>
+        <p>
+          Run fast non-physics procedural sculpting or activate full GPU multi-physics: <strong>Shallow-Water Rivers &amp; Hydraulic Erosion</strong>,
+          <strong>Thermal Talus Landslides</strong>, and <strong>Aeolian Wind Erosion</strong> with topographic wind-shadow shelter, Venturi ridge scouring, and leeward sand/snow drift deposition.
+        </p>
+      </div>
+
+      <div class="dual-video-grid">
+        <div class="video-card">
+          <video src="media/clip_physics_erosion.mp4" autoplay loop muted playsinline controls poster="media/03_physics_erosion_rivers.png"></video>
+          <div class="video-caption">
+            <div><strong>Region Mountain Stamp &rarr; Hydraulic &amp; Thermal Erosion</strong> &mdash; Select a valley, raise a peak, then carve dendritic drainage valleys &amp; sandy deltas.</div>
+          </div>
+        </div>
+        <div class="video-card">
+          <video src="media/clip_wind_erosion.mp4" autoplay loop muted playsinline controls poster="media/05_red_canyon.png"></video>
+          <div class="video-caption">
+            <div><strong>GPU Aeolian Wind Erosion Timelapse</strong> &mdash; Topographic wind-shadow shelter, directional cliff abrasion, and leeward sandstone/dune drift deposition.</div>
+          </div>
         </div>
       </div>
 
       <div class="stage-grid">
         <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/01_alpine_fjord.png" alt="Sweeping Coastal and Alpine Region" loading="lazy" />
+          <img src="media/01_alpine_fjord.png" alt="High-Fidelity Coastal and Alpine Region" loading="lazy" />
           <div class="shot-meta">
-            <div class="shot-tag">Stage 1 &bull; Non-Physics Procedural</div>
+            <div class="shot-tag">Stage 1 &bull; Non-Physics High-Fidelity</div>
             <h3>Sweeping Coastal &amp; Alpine Region</h3>
-            <p>Smooth soft-ridged snow peaks, rolling emerald foothills, curving sandy bay, and silky continuous sub-pixel biome transitions.</p>
+            <p>Chiseled snow peaks, craggy alpine spurs, lush textured meadows, and curved sandy bay with reef caustics.</p>
           </div>
         </div>
         <div class="shot-card" onclick="openLightbox(this)">
@@ -405,15 +515,15 @@
           <div class="shot-meta">
             <div class="shot-tag">Stage 2 &bull; Region Regenerator</div>
             <h3>"Put a Mountain Here"</h3>
-            <p>Glowing cyan/gold feathered selection ring smoothly raises a brand-new alpine massif right out of the coastal meadow valley.</p>
+            <p>Feathered glowing selection ring smoothly raises a high-detail alpine massif right out of the valley.</p>
           </div>
         </div>
         <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/03_physics_erosion_rivers.png" alt="GPU Physics Erosion & Flowing Rivers" loading="lazy" />
+          <img src="media/03_physics_erosion_rivers.png" alt="GPU Multi-Physics Erosion" loading="lazy" />
           <div class="shot-meta">
-            <div class="shot-tag">Stage 3 &bull; GPU Physics Simulation</div>
-            <h3>Hydraulic Erosion, Drainage Valleys &amp; Deltas</h3>
-            <p>WGSL pipe-model shallow water + sediment transport + thermal talus carves branching alpine gullies and sandy alluvial deltas into the bay.</p>
+            <div class="shot-tag">Stage 3 &bull; GPU Multi-Physics</div>
+            <h3>Hydraulic, Thermal &amp; Wind Erosion</h3>
+            <p>Live WGSL compute carves realistic branching mountain valleys, exposed rock ribs, and sandy coastal deltas.</p>
           </div>
         </div>
       </div>
@@ -424,7 +534,7 @@
         <h2>Interactive 3D Export Preview (<code>.glb</code>)</h2>
         <p>
           Drag to orbit and pinch/scroll to zoom an actual binary glTF 2.0 (<code>.glb</code>) file exported directly from
-          Terravox &mdash; complete with baked stylized vertex colors, smooth SDF normals, 3D stone arch geometry, and translucent water.
+          Terravox &mdash; with baked linear vertex colors, smooth normals, and translucent water ready for your game engine.
         </p>
       </div>
 
@@ -444,35 +554,35 @@
         </model-viewer>
         <div class="viewer-bar">
           <div><strong>terravox_showcase_web.glb</strong> &mdash; Ready for Godot, Unity, Unreal Engine, Blender &amp; Bevy</div>
-          <div><a href="media/terravox_showcase_web.glb" download>Download Sample .GLB (8.7 MB)</a></div>
+          <div><a href="media/terravox_showcase_web.glb" download>Download Sample .GLB (8.8 MB)</a></div>
         </div>
       </div>
     </section>
 
     <section id="gallery">
       <div class="sec-head">
-        <h2>Stylized Biomes &amp; Art Palettes</h2>
+        <h2>High-Fidelity Shaders, Wet Water &amp; Biomes</h2>
         <p>
-          Switch world presets and curated color-harmony palettes on the fly. All rock strata, cliff relief, snow sparkle,
-          and sand ripples are evaluated triplanarly with zero UV stretching on vertical cliffs or overhangs.
+          Click any render to inspect full-resolution detail: 3-band triplanar micro-relief normal mapping, wind-oriented
+          sand ripples &amp; snow sastrugi, glossy soaked shorelines, and real-time mountain reflections in water.
         </p>
       </div>
 
       <div class="stage-grid">
         <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/04_coastal_arch_water.png" alt="Golden-Hour Water Reflections and Fjord" loading="lazy" />
+          <img src="media/04_coastal_arch_water.png" alt="Golden-Hour Water Reflections and High-Fidelity Peaks" loading="lazy" />
           <div class="shot-meta">
-            <div class="shot-tag">Wet Reflective Water &amp; Golden Hour</div>
-            <h3>Coastal Fjord &amp; Mountain Reflections</h3>
-            <p>6-octave capillary ripples, sparkling sun glitter, glossy wet shorelines, and real-time heightfield mountain reflections.</p>
+            <div class="shot-tag">Wet Reflective Water &amp; High Fidelity</div>
+            <h3>Alpine Bay &amp; Mountain Reflections</h3>
+            <p>6-octave capillary ripples, sparkling sun glitter, glossy wet shores, and real-time heightfield mountain reflections.</p>
           </div>
         </div>
         <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/05_red_canyon.png" alt="Stratified Red Canyon Highlands" loading="lazy" />
+          <img src="media/05_red_canyon.png" alt="Wind-Eroded Stratified Red Canyon" loading="lazy" />
           <div class="shot-meta">
-            <div class="shot-tag">Red Canyon Oasis</div>
-            <h3>Stratified Sandstone Canyon</h3>
-            <p>Smooth beveled terraced mesas, winding canyon walls with domain-warped rock strata, and crisp 4K directional shadows.</p>
+            <div class="shot-tag">GPU Wind-Eroded Red Canyon</div>
+            <h3>Stratified Sandstone Cliffs</h3>
+            <p>Directional wind-scoured mesa cliffs, razor-crisp sedimentary rock cracks, cavity micro-AO, and 4K soft shadows.</p>
           </div>
         </div>
         <div class="shot-card" onclick="openLightbox(this)">
@@ -480,7 +590,7 @@
           <div class="shot-meta">
             <div class="shot-tag">Tropical Lagoon</div>
             <h3>Archipelago &amp; Reef Caustics</h3>
-            <p>Beer-Lambert optical depth absorption fades seamlessly from turquoise sandy caustics shallows into deep ocean sapphire.</p>
+            <p>Beer-Lambert optical depth absorption fading from sunlit turquoise sandy caustics shallows into deep ocean sapphire.</p>
           </div>
         </div>
       </div>
@@ -488,25 +598,24 @@
 
     <section id="architecture">
       <div class="sec-head">
-        <h2>Built for Speed in Native Rust</h2>
-        <p>Designed from the ground up for interactive world-building without browser memory ceilings.</p>
+        <h2>Engine Architecture</h2>
       </div>
       <div class="feature-grid">
         <div class="feat">
-          <h3>Chunked 3D Voxel SDF</h3>
-          <p>16&sup3; voxel chunks with Rayon parallel Smooth Surface Nets meshing, zero cross-chunk seams, and 3D hemisphere ambient occlusion.</p>
+          <h3>High-Fidelity 3D Voxel SDF</h3>
+          <p>Chunked 16&sup3; SDF grids up to 512&times;112&times;512 with Rayon parallel Surface Nets, adaptive gradient sharpness, and multi-scale rock crags &amp; erosion rills.</p>
         </div>
         <div class="feat">
-          <h3>10 Region Stamps + 3D Brushes</h3>
-          <p>Mountain Peak, Volcano, Mesa, Canyon, Lake Basin, 3D Stone Arch/Cave, Terraced Hills, Island, Smooth, Flatten + direct 3D cave carving.</p>
+          <h3>6-Pass WGSL Multi-Physics</h3>
+          <p>GPU compute shallow-water pipe model, hydraulic erosion &amp; sediment transport, thermal talus slumping, and aeolian wind erosion with topographic shelter &amp; leeward dunes.</p>
         </div>
         <div class="feat">
-          <h3>WGSL Shallow-Water &amp; Erosion</h3>
-          <p>4-pass GPU compute pipe-model fluid solver with hydraulic erosion, sediment advection, thermal talus slumping, rainfall, and mountain springs.</p>
+          <h3>3-Band Triplanar Relief &amp; 4K PCF</h3>
+          <p>Continuous sub-pixel biome blending, analytical multi-scale normal mapping, crevice micro-AO, wind-oriented ripples, and 16-tap rotated Vogel-disk 4096px soft shadows.</p>
         </div>
         <div class="feat">
-          <h3>Physical Water Renderer</h3>
-          <p>Screen-space depth refraction, Beer-Lambert optical absorption, dual-phase flow-advected river normals, Schlick Fresnel, and rapids/shore foam.</p>
+          <h3>Glossy Reflective Water</h3>
+          <p>Screen-space depth refraction, Beer-Lambert optical absorption, 14-step heightfield terrain reflection raymarching, flow-advected river normals, and rapids/shore foam.</p>
         </div>
       </div>
     </section>
@@ -523,6 +632,46 @@
   </div>
 
   <script>
+    const range = document.getElementById('detail-range');
+    const lbl = document.getElementById('detail-label');
+    const img15 = document.getElementById('img-d15');
+    const img55 = document.getElementById('img-d55');
+    const img100 = document.getElementById('img-d100');
+    const pills = document.querySelectorAll('.preset-pill');
+
+    function updateDetail(val) {
+      const v = Number(val);
+      let tier = 'Balanced Painterly';
+      if (v <= 30) tier = 'Smooth Minimalist Stylized';
+      else if (v >= 82) tier = 'Ultra High-Fidelity';
+      lbl.innerHTML = `Detail: ${v}% &mdash; ${tier}`;
+
+      if (v <= 55) {
+        const t = Math.max(0, Math.min(1, (v - 15) / 40));
+        img15.style.opacity = (1 - t).toFixed(3);
+        img55.style.opacity = t.toFixed(3);
+        img100.style.opacity = '0';
+      } else {
+        const t = Math.max(0, Math.min(1, (v - 55) / 45));
+        img15.style.opacity = '0';
+        img55.style.opacity = (1 - t).toFixed(3);
+        img100.style.opacity = t.toFixed(3);
+      }
+
+      pills.forEach((p, idx) => {
+        const match = (idx === 0 && v <= 25) || (idx === 1 && v > 25 && v < 80) || (idx === 2 && v >= 80);
+        p.classList.toggle('active', match);
+      });
+    }
+
+    function setDetail(v) {
+      range.value = v;
+      updateDetail(v);
+    }
+
+    range.addEventListener('input', (e) => updateDetail(e.target.value));
+    updateDetail(100);
+
     function openLightbox(card) {
       const img = card.querySelector('img');
       if (!img) return;
