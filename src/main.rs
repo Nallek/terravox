@@ -31,7 +31,10 @@ use crate::voxel::mesher::mesh_dirty_chunks;
 use crate::voxel::world::{VoxelWorld, WorldResolution};
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("terravox=info,wgpu=warn,naga=warn"),
+    )
+    .init();
 
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--verify-render") {
@@ -1198,9 +1201,11 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     let frames_orbit_dir = out_dir.join("frames_orbit");
     let frames_phys_dir = out_dir.join("frames_physics");
     let frames_wind_dir = out_dir.join("frames_wind");
+    let frames_surf_dir = out_dir.join("frames_surf");
     std::fs::create_dir_all(&frames_orbit_dir).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&frames_phys_dir).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&frames_wind_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&frames_surf_dir).map_err(|e| e.to_string())?;
 
     let width = 1280u32;
     let height = 720u32;
@@ -1306,6 +1311,94 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
         2.0,
     )?;
     println!("Rendered 01_alpine_fjord.png (High-Fidelity Regional)");
+
+    // Ultra Close-Up 1: Shoreline Surf, Breaking Waves, Lacy Cellular Foam & 3D Wet Pebbles!
+    // Find an exact beachfront point where surface_height crosses sea_level cleanly
+    let mut shore_pt = Vec3::new(260.0, world.sea_level, 290.0);
+    'find_shore: for z in (235..340).step_by(2) {
+        for x in (220..315).step_by(2) {
+            let h = world.surface_height[world.idx_2d(x, z)];
+            if (h - world.sea_level).abs() < 0.6 {
+                shore_pt = Vec3::new(x as f32, world.sea_level + 0.5, z as f32);
+                break 'find_shore;
+            }
+        }
+    }
+    let mut c_shore = Camera::new(shore_pt, width as f32 / height as f32);
+    c_shore.yaw = 0.25;
+    c_shore.pitch = 0.36;
+    c_shore.distance = 28.0;
+    let mut vis_surf = visual.clone();
+    vis_surf.detail = 1.0;
+    vis_surf.wave_height = 0.34;
+    vis_surf.sun_azimuth_deg = 32.0;
+    vis_surf.sun_elevation_deg = 26.0;
+    renderer.render_to_png(
+        &device,
+        &queue,
+        &out_dir.join("closeup_shoreline_surf.png"),
+        &c_shore,
+        &world,
+        &vis_surf,
+        &region,
+        &[],
+        2.4,
+    )?;
+    println!("Rendered closeup_shoreline_surf.png at {:?}", shore_pt);
+
+    // Clip 4: 90-frame (3s @ 30fps) Close-Up Animated Surf, Breaking Rollers & Lacy Swash Foam!
+    for f in 0..90u32 {
+        let mut cs = c_shore.clone();
+        cs.yaw = 0.16 + (f as f32 / 90.0) * 0.28;
+        cs.pitch = 0.32 + (f as f32 / 90.0 * std::f32::consts::PI).sin() * 0.05;
+        let fp = frames_surf_dir.join(format!("frame_{:04}.png", f));
+        renderer.render_to_png(
+            &device,
+            &queue,
+            &fp,
+            &cs,
+            &world,
+            &vis_surf,
+            &region,
+            &[],
+            f as f32 * 0.045,
+        )?;
+    }
+    println!("Rendered 90 close-up surf wave frames");
+
+    // Ultra Close-Up 2: Steep Rocky Cliff + Meadow Hillside showing true 3D Triplanar POM & Micro-Self-Shadowing!
+    let mut cliff_pt = Vec3::new(190.0, 52.0, 120.0);
+    let mut best_slope = 0.0f32;
+    for z in (65..185).step_by(3) {
+        for x in (110..270).step_by(3) {
+            let h = world.surface_height[world.idx_2d(x, z)];
+            if h > world.sea_level + 14.0 && h < world.snow_line + 8.0 {
+                let hx = world.surface_height[world.idx_2d(x + 1, z)] - world.surface_height[world.idx_2d(x - 1, z)];
+                let hz = world.surface_height[world.idx_2d(x, z + 1)] - world.surface_height[world.idx_2d(x, z - 1)];
+                let sl = (hx * hx + hz * hz).sqrt();
+                if sl > best_slope {
+                    best_slope = sl;
+                    cliff_pt = Vec3::new(x as f32, h, z as f32);
+                }
+            }
+        }
+    }
+    let mut c_cliff = Camera::new(cliff_pt, width as f32 / height as f32);
+    c_cliff.yaw = 0.35;
+    c_cliff.pitch = 0.24;
+    c_cliff.distance = 32.0;
+    renderer.render_to_png(
+        &device,
+        &queue,
+        &out_dir.join("closeup_cliff_pom.png"),
+        &c_cliff,
+        &world,
+        &vis_surf,
+        &region,
+        &[],
+        2.0,
+    )?;
+    println!("Rendered closeup_cliff_pom.png at {:?}", cliff_pt);
 
     // Clip 1: 120-frame (4s @ 30fps) sweeping aerial showcase flyover across bay, stone arch, highland lake & alpine peaks!
     for f in 0..120u32 {

@@ -402,6 +402,7 @@
     <div class="container nav">
       <div class="brand">TERRAVOX <span>STUDIO</span></div>
       <div class="nav-links">
+        <a href="#closeup-pom">3D POM &amp; Surf</a>
         <a href="#detail-slider">Detail Slider</a>
         <a href="#physics">Water &amp; Wind Sim</a>
         <a href="#viewer-3d">3D GLB</a>
@@ -413,26 +414,27 @@
 
   <main class="container">
     <section class="hero">
-      <div class="eyebrow">Rust &bull; wgpu Compute &bull; High-Fidelity Voxel SDF &bull; Hydraulic, Thermal &amp; Wind Erosion</div>
-      <h1>High-Fidelity Stylized Worlds with Live GPU Water &amp; Wind Erosion</h1>
+      <div class="eyebrow">Rust &bull; wgpu Compute &bull; 3D Triplanar POM &bull; Coastal Surf Waves &bull; Hydraulic, Thermal &amp; Wind Erosion</div>
+      <h1>Ultra-High-Detail Stylized Worlds with 3D Surface Relief &amp; Breaking Surf</h1>
       <p class="subtitle">
-        Build massive regional landscapes in native Rust. Dial fidelity live from smooth painterly hills to razor-crisp
-        craggy peaks, select any region to regenerate a mountain or canyon on the spot, simulate real-time GPU hydraulic,
-        thermal, and aeolian wind erosion, and export chunked <code>.glb</code> worlds straight to Godot, Unity, Unreal, Blender, or Bevy.
+        Build massive regional landscapes in native Rust. Zoom right down to the shoreline for 3D parallax-occluded rock
+        fractures, wind-rippled pebble beaches, grass blades, and shoaling Gerstner surf rollers with lacy cellular foam
+        &mdash; or pull back to simulate live GPU hydraulic, thermal, and aeolian wind erosion and export chunked
+        <code>.glb</code> worlds straight to Godot, Unity, Unreal, Blender, or Bevy.
       </p>
 
       <div class="metrics">
         <div class="metric">
-          <div class="val">16.5M</div>
-          <div class="lbl">384&times;112&times;384 Region (up to 512&sup2;)</div>
+          <div class="val">3D POM</div>
+          <div class="lbl">Triplanar Raymarched Surface Relief</div>
+        </div>
+        <div class="metric">
+          <div class="val">Surf Sim</div>
+          <div class="lbl">Gerstner Swell, Shoaling &amp; Cellular Foam</div>
         </div>
         <div class="metric">
           <div class="val">3-Physics</div>
           <div class="lbl">Hydraulic, Thermal &amp; Wind GPU Sim</div>
-        </div>
-        <div class="metric">
-          <div class="val">4K PCF</div>
-          <div class="lbl">16-Tap Soft Shadows &amp; Micro-AO</div>
         </div>
         <div class="metric">
           <div class="val">.GLB</div>
@@ -443,8 +445,48 @@
       <div class="video-card">
         <video src="media/clip_turntable.mp4" autoplay loop muted playsinline controls poster="media/01_alpine_fjord.png"></video>
         <div class="video-caption">
-          <div><strong>360&deg; High-Fidelity Regional Flyover</strong> &mdash; Multi-scale chiseled crags, triplanar rock strata, 4K shadows, and glossy reflective coastal water.</div>
+          <div><strong>360&deg; High-Fidelity Regional Flyover</strong> &mdash; 3D parallax micro-relief, chiseled alpine crags, 4K PCF shadows, and shoaling coastal surf.</div>
           <div>RTX 3060 Ti (1280&times;720 @ 30fps)</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="closeup-pom">
+      <div class="sec-head">
+        <h2>Close-Up 3D Surface Textures (Triplanar POM) &amp; Coastal Surf Engine</h2>
+        <p>
+          Zooming in activates view-distance <strong>World-Space 3D Triplanar Parallax Occlusion Mapping</strong> with
+          <strong>micro-self-shadowing</strong> (cracked granite slabs, organic beach pebble beds, directional grass blades,
+          and alpine snow sastrugi) paired with a <strong>Coastal Surf &amp; Wave Engine</strong> featuring 6-train 3D Gerstner
+          swell, shallow-water wave refraction &amp; shoaling breakers, beach swash surge, sub-pixel shoreline clipping,
+          chromatic RGB caustics, and 2-scale lacy cellular sea-foam.
+        </p>
+      </div>
+
+      <div class="video-card">
+        <video src="media/clip_surf_waves.mp4" autoplay loop muted playsinline controls poster="media/closeup_shoreline_surf.png"></video>
+        <div class="video-caption">
+          <div><strong>Real-Time Coastal Surf &amp; Shoreline Swash</strong> &mdash; Refracting shoaling rollers, animated cellular foam webbing, 8-octave capillary ripples, and zero sawtooth shoreline edges.</div>
+          <div>Sub-Pixel Depth Clip + 512&sup2; Water Grid</div>
+        </div>
+      </div>
+
+      <div class="stage-grid">
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/closeup_shoreline_surf.png" alt="Ultra Close-Up Shoreline Surf, Rippled Sand, Pebbles and Grass" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Coastal Surf &amp; 3D Beach Relief</div>
+            <h3>Breaking Surf, Lacy Foam &amp; Pebble Shore</h3>
+            <p>Sub-pixel shoreline clipping removes jagged triangles completely &mdash; showing rolling turquoise breakers, cellular foam webs, wind-rippled sand with 3D pebble clusters, and grass blades.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/closeup_cliff_pom.png" alt="Ultra Close-Up 3D Triplanar POM Alpine Cliff and Snow Sastrugi" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">3D Triplanar POM + Micro-Self-Shadowing</div>
+            <h3>Fractured Alpine Granite &amp; Snow Sastrugi</h3>
+            <p>Raymarched 3D parallax occlusion carves deep, self-shadowed rock crevices, stratified granite ledges, and wind-sculpted snow ridges directly inside the close-up camera frustum.</p>
+          </div>
         </div>
       </div>
     </section>
@@ -610,12 +652,12 @@
           <p>GPU compute shallow-water pipe model, hydraulic erosion &amp; sediment transport, thermal talus slumping, and aeolian wind erosion with topographic shelter &amp; leeward dunes.</p>
         </div>
         <div class="feat">
-          <h3>3-Band Triplanar Relief &amp; 4K PCF</h3>
-          <p>Continuous sub-pixel biome blending, analytical multi-scale normal mapping, crevice micro-AO, wind-oriented ripples, and 16-tap rotated Vogel-disk 4096px soft shadows.</p>
+          <h3>3D Triplanar POM &amp; 4K PCF</h3>
+          <p>Camera-adaptive raymarched 3D parallax occlusion mapping with micro-self-shadowing for fractured rock, pebble beds, grass blades, snow sastrugi, chromatic caustics, and 4096px Vogel-disk soft shadows.</p>
         </div>
         <div class="feat">
-          <h3>Glossy Reflective Water</h3>
-          <p>Screen-space depth refraction, Beer-Lambert optical absorption, 14-step heightfield terrain reflection raymarching, flow-advected river normals, and rapids/shore foam.</p>
+          <h3>Coastal Surf &amp; Reflective Water</h3>
+          <p>6-train 3D Gerstner swell, dispersion-based wave refraction &amp; shoaling rollers, beach swash surge, 2-scale cellular Voronoi sea-foam, 8-octave capillary ripples, and 14-step heightfield mountain reflections.</p>
         </div>
       </div>
     </section>

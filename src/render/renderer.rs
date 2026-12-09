@@ -275,7 +275,7 @@ impl SceneRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -1227,27 +1227,40 @@ fn create_water_bg(
     })
 }
 
+/// High-density inner water mesh (subdivided up to ~512x512) for razor-smooth 3D Gerstner & surf rollers
 fn build_inner_water_grid(
     device: &wgpu::Device,
     size_x: usize,
     size_z: usize,
 ) -> (wgpu::Buffer, wgpu::Buffer, u32) {
-    let mut verts = Vec::with_capacity(size_x * size_z);
-    for z in 0..size_z {
-        for x in 0..size_x {
+    let sub = if size_x <= 256 { 2usize } else { 1usize };
+    let nx = ((size_x - 1) * sub + 1).max(2);
+    let nz = ((size_z - 1) * sub + 1).max(2);
+    // For 384/512 worlds, cap density around 512x512 (~0.75 voxel spacing) for crisp 3D surf waves at 60 FPS!
+    let gx_count = if sub == 1 && size_x <= 384 { 512usize } else { nx };
+    let gz_count = if sub == 1 && size_z <= 384 { 512usize } else { nz };
+
+    let max_x = (size_x - 1) as f32;
+    let max_z = (size_z - 1) as f32;
+
+    let mut verts = Vec::with_capacity(gx_count * gz_count);
+    for iz in 0..gz_count {
+        let fz = (iz as f32 / (gz_count - 1) as f32) * max_z;
+        for ix in 0..gx_count {
+            let fx = (ix as f32 / (gx_count - 1) as f32) * max_x;
             verts.push(WaterVertex {
-                grid_pos: [x as f32, z as f32],
+                grid_pos: [fx, fz],
                 is_outer: 0.0,
             });
         }
     }
-    let mut indices = Vec::with_capacity((size_x - 1) * (size_z - 1) * 6);
-    for z in 0..(size_z - 1) {
-        for x in 0..(size_x - 1) {
-            let i00 = (x + z * size_x) as u32;
-            let i10 = (x + 1 + z * size_x) as u32;
-            let i01 = (x + (z + 1) * size_x) as u32;
-            let i11 = (x + 1 + (z + 1) * size_x) as u32;
+    let mut indices = Vec::with_capacity((gx_count - 1) * (gz_count - 1) * 6);
+    for z in 0..(gz_count - 1) {
+        for x in 0..(gx_count - 1) {
+            let i00 = (x + z * gx_count) as u32;
+            let i10 = (x + 1 + z * gx_count) as u32;
+            let i01 = (x + (z + 1) * gx_count) as u32;
+            let i11 = (x + 1 + (z + 1) * gx_count) as u32;
             indices.extend_from_slice(&[i00, i01, i10, i10, i01, i11]);
         }
     }
