@@ -1,0 +1,391 @@
+use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
+use rayon::prelude::*;
+
+use crate::voxel::world::{VoxelMat, VoxelWorld, CHUNK_SIZE};
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct TerrainVertex {
+    pub position: [f32; 3],
+    pub ao: f32,
+    pub normal: [f32; 3],
+    pub wetness: f32,
+    /// Weights for [Grass, Rock, Snow, Sand]
+    pub mat_a: [f32; 4],
+    /// Weights for [Dirt, Moss, Basalt, flow_wear]
+    pub mat_b: [f32; 4],
+}
+
+#[derive(Clone, Default)]
+pub struct ChunkMeshData {
+    pub chunk_index: usize,
+    pub vertices: Vec<TerrainVertex>,
+    pub indices: Vec<u32>,
+}
+
+const CUBE_EDGES: [(usize, usize); 12] = [
+    (0, 1),
+    (2, 3),
+    (4, 5),
+    (6, 7),
+    (0, 2),
+    (1, 3),
+    (4, 6),
+    (5, 7),
+    (0, 4),
+    (1, 5),
+    (2, 6),
+    (3, 7),
+];
+
+const CORNER_OFFSETS: [(i32, i32, i32); 8] = [
+    (0, 0, 0),
+    (1, 0, 0),
+    (0, 1, 0),
+    (1, 1, 0),
+    (0, 0, 1),
+    (1, 0, 1),
+    (0, 1, 1),
+    (1, 1, 1),
+];
+
+/// Mesh all dirty chunks in parallel using Rayon and return newly generated chunk meshes.
+pub fn mesh_dirty_chunks(world: &mut VoxelWorld) -> Vec<ChunkMeshData> {
+    let dirty_indices: Vec<usize> = world
+        .chunks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| if c.dirty { Some(i) } else { None })
+        .collect();
+
+    if dirty_indices.is_empty() {
+        return Vec::new();
+    }
+
+    let meshes: Vec<ChunkMeshData> = dirty_indices
+        .par_iter()
+        .map(|&chunk_idx| mesh_single_chunk(world, chunk_idx))
+        .collect();
+
+    for &idx in &dirty_indices {
+        world.chunks[idx].dirty = false;
+    }
+
+    meshes
+}
+
+/// Smooth Surface Nets mesher for a single chunk.
+/// Guarantees zero cracks across chunk borders by computing dual vertices on a 17x17x17 cell grid
+/// and emitting quads strictly for edges owned by [0..CHUNK_SIZE]^3.
+pub fn mesh_single_chunk(world: &VoxelWorld, chunk_idx: usize) -> ChunkMeshData {
+    let (cx, cy, cz) = world.chunk_coords(chunk_idx);
+    let ox = (cx * CHUNK_SIZE) as i32;
+    let oy = (cy * CHUNK_SIZE) as i32;
+    let oz = (cz * CHUNK_SIZE) as i32;
+
+    const G: usize = CHUNK_SIZE + 2; // 18: SDF grid samples
+    const C: usize = CHUNK_SIZE + 1; // 17: dual cells
+
+    let mut sdf_grid = [0.0f32; G * G * G];
+    let mut min_s = f32::INFINITY;
+    let mut max_s = f32::NEG_INFINITY;
+
+    for ly in 0..G {
+        let gy = oy + ly as i32;
+        for lz in 0..G {
+            let gz = oz + lz as i32;
+            let row_base = lz * G + ly * G * G;
+            for lx in 0..G {
+                let gx = ox + lx as i32;
+                let s = world.get_sdf(gx, gy, gz);
+                sdf_grid[row_base + lx] = s;
+                if s < min_s {
+                    min_s = s;
+                }
+                if s > max_s {
+                    max_s = s;
+                }
+            }
+        }
+    }
+
+    // Fast early-out: chunk + border is completely solid or completely air
+    if min_s >= 0.0 || max_s < 0.0 {
+        return ChunkMeshData {
+            chunk_index: chunk_idx,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        };
+    }
+
+    let mut cell_to_vert = [u32::MAX; C * C * C];
+    let mut vertices = Vec::with_capacity(512);
+    let mut indices = Vec::with_capacity(2048);
+
+    #[inline]
+    fn g_idx(x: usize, y: usize, z: usize) -> usize {
+        x + z * G + y * G * G
+    }
+
+    #[inline]
+    fn c_idx(x: usize, y: usize, z: usize) -> usize {
+        x + z * C + y * C * C
+    }
+
+    let max_gx = world.size_x as i32 - 2;
+    let max_gy = world.size_y as i32 - 2;
+    let max_gz = world.size_z as i32 - 2;
+
+    // 1. Place one dual vertex per sign-changing cell in [0..17]^3
+    for ly in 0..C {
+        let gy = oy + ly as i32;
+        if gy > max_gy {
+            continue;
+        }
+        for lz in 0..C {
+            let gz = oz + lz as i32;
+            if gz > max_gz {
+                continue;
+            }
+            for lx in 0..C {
+                let gx = ox + lx as i32;
+                if gx > max_gx {
+                    continue;
+                }
+
+                let mut vals = [0.0f32; 8];
+                let mut mask = 0u8;
+                for (i, &(dx, dy, dz)) in CORNER_OFFSETS.iter().enumerate() {
+                    let v = sdf_grid[g_idx(lx + dx as usize, ly + dy as usize, lz + dz as usize)];
+                    vals[i] = v;
+                    if v < 0.0 {
+                        mask |= 1 << i;
+                    }
+                }
+
+                if mask == 0 || mask == 255 {
+                    continue;
+                }
+
+                // Average edge zero-crossings
+                let mut sum_pos = Vec3::ZERO;
+                let mut count = 0.0f32;
+                for &(a, b) in &CUBE_EDGES {
+                    let va = vals[a];
+                    let vb = vals[b];
+                    if (va < 0.0) != (vb < 0.0) {
+                        let denom = vb - va;
+                        let t = if denom.abs() > 1e-6 {
+                            (-va / denom).clamp(0.0, 1.0)
+                        } else {
+                            0.5
+                        };
+                        let pa = Vec3::new(
+                            CORNER_OFFSETS[a].0 as f32,
+                            CORNER_OFFSETS[a].1 as f32,
+                            CORNER_OFFSETS[a].2 as f32,
+                        );
+                        let pb = Vec3::new(
+                            CORNER_OFFSETS[b].0 as f32,
+                            CORNER_OFFSETS[b].1 as f32,
+                            CORNER_OFFSETS[b].2 as f32,
+                        );
+                        sum_pos += pa.lerp(pb, t);
+                        count += 1.0;
+                    }
+                }
+
+                if count <= 0.0 {
+                    continue;
+                }
+
+                let local_p = (sum_pos / count).clamp(Vec3::splat(0.02), Vec3::splat(0.98));
+                let voxel_p = Vec3::new(gx as f32, gy as f32, gz as f32) + local_p;
+
+                // Smooth outward normal from SDF gradient
+                let normal = world.sample_gradient(voxel_p);
+
+                // 3D Voxel Ambient Occlusion (6-sample hemisphere probe)
+                let ao = compute_voxel_ao(world, voxel_p, normal);
+
+                // Accumulate smooth material weights from solid corners of this cell
+                let mut weights = [0.0f32; 7];
+                let mut sed_acc = 0.0f32;
+                let mut w_total = 0.0f32;
+                for (i, &(dx, dy, dz)) in CORNER_OFFSETS.iter().enumerate() {
+                    if vals[i] < 0.0 {
+                        let w = (-vals[i]).max(0.05);
+                        let m = world.get_mat(gx + dx, gy + dy, gz + dz) as usize;
+                        weights[m.min(6)] += w;
+                        sed_acc += world.get_sediment(gx + dx, gy + dy, gz + dz) * w;
+                        w_total += w;
+                    }
+                }
+
+                if w_total > 1e-5 {
+                    for w in &mut weights {
+                        *w /= w_total;
+                    }
+                    sed_acc /= w_total;
+                } else {
+                    weights[VoxelMat::Rock as usize] = 1.0;
+                }
+
+                // Blend sediment smoothly into Dirt/Sand
+                if sed_acc > 0.01 {
+                    let s = (sed_acc * 0.7).clamp(0.0, 0.75);
+                    for w in &mut weights {
+                        *w *= 1.0 - s;
+                    }
+                    if voxel_p.y < world.sea_level + 2.5 {
+                        weights[VoxelMat::Sand as usize] += s;
+                    } else {
+                        weights[VoxelMat::Dirt as usize] += s;
+                    }
+                }
+
+                let wetness = world.sample_2d_bilinear(&world.wetness, voxel_p.x, voxel_p.z);
+                let flow_wear = world.sample_2d_bilinear(&world.flow_wear, voxel_p.x, voxel_p.z);
+
+                let vert_idx = vertices.len() as u32;
+                cell_to_vert[c_idx(lx, ly, lz)] = vert_idx;
+                vertices.push(TerrainVertex {
+                    position: (voxel_p * world.voxel_scale).to_array(),
+                    ao,
+                    normal: normal.to_array(),
+                    wetness,
+                    mat_a: [weights[0], weights[1], weights[2], weights[3]],
+                    mat_b: [weights[4], weights[5], weights[6], flow_wear],
+                });
+            }
+        }
+    }
+
+    // 2. Emit quads around owned interior edges for [0..CHUNK_SIZE]^3
+    for ly in 0..CHUNK_SIZE {
+        let gy = oy + ly as i32;
+        if gy >= max_gy {
+            continue;
+        }
+        for lz in 0..CHUNK_SIZE {
+            let gz = oz + lz as i32;
+            if gz >= max_gz {
+                continue;
+            }
+            for lx in 0..CHUNK_SIZE {
+                let gx = ox + lx as i32;
+                if gx >= max_gx {
+                    continue;
+                }
+
+                let c0 = cell_to_vert[c_idx(lx, ly, lz)];
+                if c0 == u32::MAX {
+                    continue;
+                }
+
+                // X-edge: (lx, ly+1, lz+1) -> (lx+1, ly+1, lz+1)
+                let sx0 = sdf_grid[g_idx(lx, ly + 1, lz + 1)];
+                let sx1 = sdf_grid[g_idx(lx + 1, ly + 1, lz + 1)];
+                if (sx0 < 0.0) != (sx1 < 0.0) {
+                    let c1 = cell_to_vert[c_idx(lx, ly + 1, lz)];
+                    let c2 = cell_to_vert[c_idx(lx, ly + 1, lz + 1)];
+                    let c3 = cell_to_vert[c_idx(lx, ly, lz + 1)];
+                    if c1 != u32::MAX && c2 != u32::MAX && c3 != u32::MAX {
+                        emit_quad(&vertices, &mut indices, c0, c1, c2, c3, sx0 < 0.0);
+                    }
+                }
+
+                // Y-edge: (lx+1, ly, lz+1) -> (lx+1, ly+1, lz+1)
+                let sy0 = sdf_grid[g_idx(lx + 1, ly, lz + 1)];
+                let sy1 = sdf_grid[g_idx(lx + 1, ly + 1, lz + 1)];
+                if (sy0 < 0.0) != (sy1 < 0.0) {
+                    let c1 = cell_to_vert[c_idx(lx, ly, lz + 1)];
+                    let c2 = cell_to_vert[c_idx(lx + 1, ly, lz + 1)];
+                    let c3 = cell_to_vert[c_idx(lx + 1, ly, lz)];
+                    if c1 != u32::MAX && c2 != u32::MAX && c3 != u32::MAX {
+                        emit_quad(&vertices, &mut indices, c0, c1, c2, c3, sy0 < 0.0);
+                    }
+                }
+
+                // Z-edge: (lx+1, ly+1, lz) -> (lx+1, ly+1, lz+1)
+                let sz0 = sdf_grid[g_idx(lx + 1, ly + 1, lz)];
+                let sz1 = sdf_grid[g_idx(lx + 1, ly + 1, lz + 1)];
+                if (sz0 < 0.0) != (sz1 < 0.0) {
+                    let c1 = cell_to_vert[c_idx(lx + 1, ly, lz)];
+                    let c2 = cell_to_vert[c_idx(lx + 1, ly + 1, lz)];
+                    let c3 = cell_to_vert[c_idx(lx, ly + 1, lz)];
+                    if c1 != u32::MAX && c2 != u32::MAX && c3 != u32::MAX {
+                        emit_quad(&vertices, &mut indices, c0, c1, c2, c3, sz0 < 0.0);
+                    }
+                }
+            }
+        }
+    }
+
+    ChunkMeshData {
+        chunk_index: chunk_idx,
+        vertices,
+        indices,
+    }
+}
+
+#[inline]
+fn emit_quad(
+    verts: &[TerrainVertex],
+    indices: &mut Vec<u32>,
+    c0: u32,
+    c1: u32,
+    c2: u32,
+    c3: u32,
+    positive_outward: bool,
+) {
+    let p0 = Vec3::from_array(verts[c0 as usize].position);
+    let p1 = Vec3::from_array(verts[c1 as usize].position);
+    let p2 = Vec3::from_array(verts[c2 as usize].position);
+    let p3 = Vec3::from_array(verts[c3 as usize].position);
+
+    // Split along shorter diagonal for smoother silhouettes
+    let diag02 = p0.distance_squared(p2);
+    let diag13 = p1.distance_squared(p3);
+
+    if positive_outward {
+        if diag02 <= diag13 {
+            indices.extend_from_slice(&[c0, c1, c2, c0, c2, c3]);
+        } else {
+            indices.extend_from_slice(&[c0, c1, c3, c1, c2, c3]);
+        }
+    } else if diag02 <= diag13 {
+        indices.extend_from_slice(&[c0, c2, c1, c0, c3, c2]);
+    } else {
+        indices.extend_from_slice(&[c0, c3, c1, c1, c3, c2]);
+    }
+}
+
+/// Fast multi-scale 3D SDF ambient occlusion probe (gives crisp crevices, overhangs & cave darkness)
+fn compute_voxel_ao(world: &VoxelWorld, p: Vec3, n: Vec3) -> f32 {
+    let up = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let tangent = n.cross(up).normalize_or_zero();
+    let bitangent = n.cross(tangent).normalize_or_zero();
+
+    let dirs = [
+        n,
+        (n + tangent * 0.65).normalize(),
+        (n - tangent * 0.65).normalize(),
+        (n + bitangent * 0.65).normalize(),
+        (n - bitangent * 0.65).normalize(),
+    ];
+
+    let mut occ = 0.0f32;
+    let steps = [(1.6f32, 0.36f32), (3.6f32, 0.24f32), (7.0f32, 0.14f32)];
+    for &(dist, weight) in &steps {
+        for &d in &dirs {
+            let s = world.sample_sdf_trilinear(p + d * dist);
+            let expected = dist * 0.72;
+            let deficit = ((expected - s) / expected).clamp(0.0, 1.0);
+            occ += deficit * weight * 0.2;
+        }
+    }
+
+    (1.0 - occ * 1.15).clamp(0.18, 1.0)
+}

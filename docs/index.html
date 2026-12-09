@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Terravox Studio — Procedural Voxel Terrain &amp; GPU Water Showcase</title>
+  <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121824;
+      --panel-2: #182132;
+      --border: rgba(120, 210, 235, 0.16);
+      --text: #eaf3f8;
+      --muted: #93a7ba;
+      --accent: #38d9f0;
+      --accent-2: #2be0a6;
+      --gold: #ffcb57;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #132238 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 22px;
+    }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(11, 15, 23, 0.84);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 62px;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      font-size: 1.12rem;
+      color: var(--accent);
+    }
+    .brand span {
+      font-weight: 500;
+      font-size: 0.78rem;
+      color: var(--muted);
+      letter-spacing: 0.14em;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.92rem;
+    }
+    .nav-links a { color: var(--muted); font-weight: 500; }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .btn-gh {
+      background: linear-gradient(135deg, #1b9bb8, #19b88e);
+      color: #061318 !important;
+      font-weight: 700 !important;
+      padding: 8px 15px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+    }
+
+    .hero {
+      padding: 56px 0 36px;
+      text-align: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(56, 217, 240, 0.08);
+      color: var(--accent);
+      font-size: 0.8rem;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      margin-bottom: 18px;
+    }
+
+    h1 {
+      font-size: clamp(2.1rem, 4.5vw, 3.5rem);
+      line-height: 1.1;
+      letter-spacing: -0.025em;
+      margin-bottom: 16px;
+      background: linear-gradient(180deg, #ffffff 30%, #9ce8f5 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .subtitle {
+      max-width: 760px;
+      margin: 0 auto 28px;
+      color: var(--muted);
+      font-size: clamp(0.98rem, 1.5vw, 1.12rem);
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      margin: 0 auto 36px;
+      max-width: 900px;
+    }
+
+    .metric {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+    .metric .val {
+      font-size: 1.38rem;
+      font-weight: 800;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+    .metric .lbl {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .video-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .video-card video {
+      width: 100%;
+      display: block;
+      background: #060a10;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+    }
+    .video-caption {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 20px;
+      border-top: 1px solid var(--border);
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .video-caption strong { color: var(--text); }
+
+    section {
+      padding: 58px 0 18px;
+    }
+
+    .sec-head {
+      margin-bottom: 24px;
+    }
+    .sec-head h2 {
+      font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+      margin-bottom: 8px;
+    }
+    .sec-head p {
+      color: var(--muted);
+      max-width: 720px;
+    }
+
+    .stage-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 18px;
+      margin-top: 24px;
+    }
+
+    .shot-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      transition: transform 0.2s ease, border-color 0.2s ease;
+      cursor: zoom-in;
+    }
+    .shot-card:hover {
+      transform: translateY(-3px);
+      border-color: rgba(56, 217, 240, 0.45);
+    }
+    .shot-card img {
+      width: 100%;
+      display: block;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+    }
+    .shot-meta {
+      padding: 14px 16px;
+    }
+    .shot-tag {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent-2);
+      margin-bottom: 4px;
+    }
+    .shot-meta h3 {
+      font-size: 1.02rem;
+      margin-bottom: 4px;
+    }
+    .shot-meta p {
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+
+    .viewer-wrap {
+      background: linear-gradient(180deg, #101b2d, #0a1019);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5);
+    }
+    model-viewer {
+      width: 100%;
+      height: 520px;
+      background: radial-gradient(circle at 50% 35%, #1d3554 0%, #0a1019 80%);
+      --poster-color: #0a1019;
+    }
+    .viewer-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      border-top: 1px solid var(--border);
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .feature-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .feat {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .feat h3 {
+      font-size: 1.02rem;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .feat p {
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    footer {
+      margin-top: 64px;
+      padding: 28px 0 42px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 8, 14, 0.92);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 200;
+      padding: 20px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 96vw;
+      max-height: 90vh;
+      border-radius: 12px;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.8);
+    }
+
+    @media (max-width: 680px) {
+      .nav-links a:not(.btn-gh) { display: none; }
+      model-viewer { height: 390px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <div class="brand">TERRAVOX <span>STUDIO</span></div>
+      <div class="nav-links">
+        <a href="#workflow">Region &amp; Physics</a>
+        <a href="#viewer-3d">3D GLB Viewer</a>
+        <a href="#gallery">Biomes</a>
+        <a href="#architecture">Tech</a>
+        <a class="btn-gh" href="https://github.com/Nallek/terravox" target="_blank" rel="noopener">View on GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="eyebrow">Rust &bull; wgpu Compute &bull; Smooth Voxel SDF &bull; glTF 2.0 Export</div>
+      <h1>Procedural Voxel Worlds with Real-Time GPU Water &amp; Erosion</h1>
+      <p class="subtitle">
+        A high-performance desktop terrain studio for game &amp; 3D projects. Sculpt true 3D overhangs and stone arches,
+        select any region to regenerate a mountain, volcano, or canyon on the spot, toggle live GPU hydraulic/thermal
+        erosion and flowing rivers, and export chunked <code>.glb</code> worlds straight to Godot, Unity, Unreal, Blender, or Bevy.
+      </p>
+
+      <div class="metrics">
+        <div class="metric">
+          <div class="val">46 ms</div>
+          <div class="lbl">256&times;96&times;256 (6.3M) Voxel Gen</div>
+        </div>
+        <div class="metric">
+          <div class="val">40 ms</div>
+          <div class="lbl">Region Stamp + Dirty Remesh</div>
+        </div>
+        <div class="metric">
+          <div class="val">215 ms</div>
+          <div class="lbl">200 GPU Erosion Steps + Sync</div>
+        </div>
+        <div class="metric">
+          <div class="val">.GLB</div>
+          <div class="lbl">Chunked Nodes + Water Mesh</div>
+        </div>
+      </div>
+
+      <div class="video-card">
+        <video src="media/clip_turntable.mp4" autoplay loop muted playsinline controls poster="media/01_alpine_fjord.png"></video>
+        <div class="video-caption">
+          <div><strong>360&deg; Live Engine Capture</strong> &mdash; Smooth Surface Nets 3D SDF terrain, natural stone arch, PCF soft shadows, and depth-refracted realistic water.</div>
+          <div>Rendered on RTX 3060 Ti (1280&times;720 @ 30fps)</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="workflow">
+      <div class="sec-head">
+        <h2>Region Regeneration &amp; Live GPU Physics Simulation</h2>
+        <p>
+          Select any feathered region on your terrain to stamp a new feature ("put a mountain here") in ~40ms, then
+          switch from fast procedural mode into live WGSL shallow-water fluid &amp; hydraulic/thermal erosion to watch
+          mountain springs carve canyons, fill perched lakes, and rush down into the sea.
+        </p>
+      </div>
+
+      <div class="video-card">
+        <video src="media/clip_physics_erosion.mp4" autoplay loop muted playsinline controls poster="media/02_region_mountain.png"></video>
+        <div class="video-caption">
+          <div><strong>Live Timelapse:</strong> Region Selection Ring &rarr; Mountain Peak Regeneration &rarr; GPU Shallow-Water Rivers &amp; Hydraulic/Thermal Erosion.</div>
+          <div>Real-time voxel SDF carving + whitewater rapids foam</div>
+        </div>
+      </div>
+
+      <div class="stage-grid">
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/01_alpine_fjord.png" alt="Procedural Alpine Fjord" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Stage 1 &bull; Non-Physics Procedural</div>
+            <h3>Alpine Fjord &amp; Natural 3D Stone Arch</h3>
+            <p>Fast analytical ridged noise, stylized terracing, true 3D voxel stone arch over a turquoise cove, and realistic caustics.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/02_region_mountain.png" alt="Region Mountain Stamp" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Stage 2 &bull; Region Regenerator</div>
+            <h3>"Put a Mountain Here" (40 ms)</h3>
+            <p>Glowing cyan/gold feathered selection ring regenerates only the overlapping voxel chunks into a sharp alpine massif.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/03_physics_erosion_rivers.png" alt="GPU Physics Erosion & Flowing Rivers" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Stage 3 &bull; GPU Physics Simulation</div>
+            <h3>Hydraulic Erosion, Lakes &amp; Whitewater Rivers</h3>
+            <p>WGSL pipe-model shallow water + sediment transport + thermal talus scours realistic dendritic valleys and perched lakes.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="viewer-3d">
+      <div class="sec-head">
+        <h2>Interactive 3D Export Preview (<code>.glb</code>)</h2>
+        <p>
+          Drag to orbit and pinch/scroll to zoom an actual binary glTF 2.0 (<code>.glb</code>) file exported directly from
+          Terravox &mdash; complete with baked stylized vertex colors, smooth SDF normals, 3D stone arch geometry, and translucent water.
+        </p>
+      </div>
+
+      <div class="viewer-wrap">
+        <model-viewer
+          src="media/terravox_showcase_web.glb"
+          alt="Terravox Exported 3D Voxel Terrain GLB"
+          auto-rotate
+          auto-rotate-delay="1200"
+          rotation-per-second="14deg"
+          camera-controls
+          shadow-intensity="1.0"
+          exposure="1.05"
+          camera-orbit="38deg 62deg 135%"
+          min-camera-orbit="auto 15deg 55%"
+          max-camera-orbit="auto 88deg 240%">
+        </model-viewer>
+        <div class="viewer-bar">
+          <div><strong>terravox_showcase_web.glb</strong> &mdash; Ready for Godot, Unity, Unreal Engine, Blender &amp; Bevy</div>
+          <div><a href="media/terravox_showcase_web.glb" download>Download Sample .GLB (4.0 MB)</a></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="gallery">
+      <div class="sec-head">
+        <h2>Stylized Biomes &amp; Art Palettes</h2>
+        <p>
+          Switch world presets and curated color-harmony palettes on the fly. All rock strata, cliff relief, snow sparkle,
+          and sand ripples are evaluated triplanarly with zero UV stretching on vertical cliffs or overhangs.
+        </p>
+      </div>
+
+      <div class="stage-grid">
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/04_red_canyon.png" alt="Stratified Red Canyon" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Red Canyon Oasis</div>
+            <h3>Stratified Sandstone Mesas</h3>
+            <p>Stepped terraced cliffs, deep winding canyon cuts, and warm golden-hour desert lighting.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/05_volcanic_caldera.png" alt="Volcanic Caldera" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Volcanic Highlands</div>
+            <h3>Basalt Caldera &amp; Ash Slopes</h3>
+            <p>Central collapsed crater rim, dark volcanic basalt rock, moss lowlands, and moody sapphire surf.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/06_tropical_archipelago.png" alt="Tropical Archipelago" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Tropical Lagoon</div>
+            <h3>Archipelago &amp; Reef Caustics</h3>
+            <p>Beer-Lambert water absorption fades from sunlit turquoise sandy shallows to deep ocean indigo.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="sec-head">
+        <h2>Built for Speed in Native Rust</h2>
+        <p>Designed from the ground up for interactive world-building without browser memory ceilings.</p>
+      </div>
+      <div class="feature-grid">
+        <div class="feat">
+          <h3>Chunked 3D Voxel SDF</h3>
+          <p>16&sup3; voxel chunks with Rayon parallel Smooth Surface Nets meshing, zero cross-chunk seams, and 3D hemisphere ambient occlusion.</p>
+        </div>
+        <div class="feat">
+          <h3>10 Region Stamps + 3D Brushes</h3>
+          <p>Mountain Peak, Volcano, Mesa, Canyon, Lake Basin, 3D Stone Arch/Cave, Terraced Hills, Island, Smooth, Flatten + direct 3D cave carving.</p>
+        </div>
+        <div class="feat">
+          <h3>WGSL Shallow-Water &amp; Erosion</h3>
+          <p>4-pass GPU compute pipe-model fluid solver with hydraulic erosion, sediment advection, thermal talus slumping, rainfall, and mountain springs.</p>
+        </div>
+        <div class="feat">
+          <h3>Physical Water Renderer</h3>
+          <p>Screen-space depth refraction, Beer-Lambert optical absorption, dual-phase flow-advected river normals, Schlick Fresnel, and rapids/shore foam.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      Built with Rust, wgpu, egui &amp; Rayon &bull; <a href="https://github.com/Nallek/terravox">github.com/Nallek/terravox</a>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" onclick="this.classList.remove('open')">
+    <img id="lightbox-img" src="" alt="Expanded view" />
+  </div>
+
+  <script>
+    function openLightbox(card) {
+      const img = card.querySelector('img');
+      if (!img) return;
+      document.getElementById('lightbox-img').src = img.src;
+      document.getElementById('lightbox').classList.add('open');
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') document.getElementById('lightbox').classList.remove('open');
+    });
+  </script>
+</body>
+</html>

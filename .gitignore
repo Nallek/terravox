@@ -1,0 +1,8 @@
+/target/
+/verify_out/
+/showcase_out/
+out.txt
+err.txt
+*.terravox
+.DS_Store
+Thumbs.db
