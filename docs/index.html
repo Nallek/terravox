@@ -347,16 +347,16 @@
 
       <div class="metrics">
         <div class="metric">
-          <div class="val">46 ms</div>
-          <div class="lbl">256&times;96&times;256 (6.3M) Voxel Gen</div>
+          <div class="val">16.5M</div>
+          <div class="lbl">384&times;112&times;384 Voxel Region (up to 512&sup2;)</div>
         </div>
         <div class="metric">
-          <div class="val">40 ms</div>
-          <div class="lbl">Region Stamp + Dirty Remesh</div>
+          <div class="val">4K PCF</div>
+          <div class="lbl">16-Tap Rotated Soft Shadows</div>
         </div>
         <div class="metric">
-          <div class="val">215 ms</div>
-          <div class="lbl">200 GPU Erosion Steps + Sync</div>
+          <div class="val">GPU Sim</div>
+          <div class="lbl">Shallow-Water &amp; Erosion Compute</div>
         </div>
         <div class="metric">
           <div class="val">.GLB</div>
@@ -367,7 +367,7 @@
       <div class="video-card">
         <video src="media/clip_turntable.mp4" autoplay loop muted playsinline controls poster="media/01_alpine_fjord.png"></video>
         <div class="video-caption">
-          <div><strong>360&deg; Live Engine Capture</strong> &mdash; Smooth Surface Nets 3D SDF terrain, natural stone arch, PCF soft shadows, and depth-refracted realistic water.</div>
+          <div><strong>360&deg; Regional Flyover</strong> &mdash; 384&times;112&times;384 smooth Surface Nets voxel region, continuous sub-pixel biome blending, 4K shadows, and reflective wet water.</div>
           <div>Rendered on RTX 3060 Ti (1280&times;720 @ 30fps)</div>
         </div>
       </div>
@@ -393,27 +393,27 @@
 
       <div class="stage-grid">
         <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/01_alpine_fjord.png" alt="Procedural Alpine Fjord" loading="lazy" />
+          <img src="media/01_alpine_fjord.png" alt="Sweeping Coastal and Alpine Region" loading="lazy" />
           <div class="shot-meta">
             <div class="shot-tag">Stage 1 &bull; Non-Physics Procedural</div>
-            <h3>Alpine Fjord &amp; Natural 3D Stone Arch</h3>
-            <p>Fast analytical ridged noise, stylized terracing, true 3D voxel stone arch over a turquoise cove, and realistic caustics.</p>
+            <h3>Sweeping Coastal &amp; Alpine Region</h3>
+            <p>Smooth soft-ridged snow peaks, rolling emerald foothills, curving sandy bay, and silky continuous sub-pixel biome transitions.</p>
           </div>
         </div>
         <div class="shot-card" onclick="openLightbox(this)">
           <img src="media/02_region_mountain.png" alt="Region Mountain Stamp" loading="lazy" />
           <div class="shot-meta">
             <div class="shot-tag">Stage 2 &bull; Region Regenerator</div>
-            <h3>"Put a Mountain Here" (40 ms)</h3>
-            <p>Glowing cyan/gold feathered selection ring regenerates only the overlapping voxel chunks into a sharp alpine massif.</p>
+            <h3>"Put a Mountain Here"</h3>
+            <p>Glowing cyan/gold feathered selection ring smoothly raises a brand-new alpine massif right out of the coastal meadow valley.</p>
           </div>
         </div>
         <div class="shot-card" onclick="openLightbox(this)">
           <img src="media/03_physics_erosion_rivers.png" alt="GPU Physics Erosion & Flowing Rivers" loading="lazy" />
           <div class="shot-meta">
             <div class="shot-tag">Stage 3 &bull; GPU Physics Simulation</div>
-            <h3>Hydraulic Erosion, Lakes &amp; Whitewater Rivers</h3>
-            <p>WGSL pipe-model shallow water + sediment transport + thermal talus scours realistic dendritic valleys and perched lakes.</p>
+            <h3>Hydraulic Erosion, Drainage Valleys &amp; Deltas</h3>
+            <p>WGSL pipe-model shallow water + sediment transport + thermal talus carves branching alpine gullies and sandy alluvial deltas into the bay.</p>
           </div>
         </div>
       </div>
@@ -444,7 +444,7 @@
         </model-viewer>
         <div class="viewer-bar">
           <div><strong>terravox_showcase_web.glb</strong> &mdash; Ready for Godot, Unity, Unreal Engine, Blender &amp; Bevy</div>
-          <div><a href="media/terravox_showcase_web.glb" download>Download Sample .GLB (4.0 MB)</a></div>
+          <div><a href="media/terravox_showcase_web.glb" download>Download Sample .GLB (8.7 MB)</a></div>
         </div>
       </div>
     </section>
@@ -460,27 +460,27 @@
 
       <div class="stage-grid">
         <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/04_red_canyon.png" alt="Stratified Red Canyon" loading="lazy" />
+          <img src="media/04_coastal_arch_water.png" alt="Golden-Hour Water Reflections and Fjord" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Wet Reflective Water &amp; Golden Hour</div>
+            <h3>Coastal Fjord &amp; Mountain Reflections</h3>
+            <p>6-octave capillary ripples, sparkling sun glitter, glossy wet shorelines, and real-time heightfield mountain reflections.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/05_red_canyon.png" alt="Stratified Red Canyon Highlands" loading="lazy" />
           <div class="shot-meta">
             <div class="shot-tag">Red Canyon Oasis</div>
-            <h3>Stratified Sandstone Mesas</h3>
-            <p>Stepped terraced cliffs, deep winding canyon cuts, and warm golden-hour desert lighting.</p>
+            <h3>Stratified Sandstone Canyon</h3>
+            <p>Smooth beveled terraced mesas, winding canyon walls with domain-warped rock strata, and crisp 4K directional shadows.</p>
           </div>
         </div>
         <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/05_volcanic_caldera.png" alt="Volcanic Caldera" loading="lazy" />
-          <div class="shot-meta">
-            <div class="shot-tag">Volcanic Highlands</div>
-            <h3>Basalt Caldera &amp; Ash Slopes</h3>
-            <p>Central collapsed crater rim, dark volcanic basalt rock, moss lowlands, and moody sapphire surf.</p>
-          </div>
-        </div>
-        <div class="shot-card" onclick="openLightbox(this)">
-          <img src="media/06_tropical_archipelago.png" alt="Tropical Archipelago" loading="lazy" />
+          <img src="media/06_tropical_archipelago.png" alt="Tropical Lagoon Archipelago" loading="lazy" />
           <div class="shot-meta">
             <div class="shot-tag">Tropical Lagoon</div>
             <h3>Archipelago &amp; Reef Caustics</h3>
-            <p>Beer-Lambert water absorption fades from sunlit turquoise sandy shallows to deep ocean indigo.</p>
+            <p>Beer-Lambert optical depth absorption fades seamlessly from turquoise sandy caustics shallows into deep ocean sapphire.</p>
           </div>
         </div>
       </div>

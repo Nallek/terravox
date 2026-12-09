@@ -80,7 +80,7 @@ impl Default for StudioUiState {
             brush: SculptBrush::Raise,
             brush_radius: 10.0,
             brush_strength: 0.75,
-            paint_mat: VoxelMat::Rock,
+            paint_mat: VoxelMat::Auto,
             export_opts: GlbExportOptions::default(),
             status_message: "Left-drag on terrain to select a region, then click Regenerate!"
                 .to_string(),
@@ -435,9 +435,9 @@ pub fn build_studio_ui(
                         .selected_text(resolution.label())
                         .show_ui(ui, |ui| {
                             for res in [
-                                WorldResolution::Fast128,
-                                WorldResolution::Standard256,
-                                WorldResolution::High320,
+                                WorldResolution::Fast256,
+                                WorldResolution::Region384,
+                                WorldResolution::Epic512,
                             ] {
                                 if ui.selectable_label(resolution == res, res.label()).clicked()
                                     && resolution != res
@@ -660,7 +660,7 @@ pub fn build_studio_ui(
                     ui.separator();
                     ui.label(RichText::new("Voxel Material (Raise / Paint)").strong());
                     ui.horizontal_wrapped(|ui| {
-                        for mat in VoxelMat::ALL {
+                        for mat in VoxelMat::PAINTABLE {
                             ui.selectable_value(&mut ui_state.paint_mat, mat, mat.name());
                         }
                     });

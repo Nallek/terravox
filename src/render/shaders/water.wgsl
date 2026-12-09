@@ -1,10 +1,9 @@
-// Realistic Water Surface Shader:
-// - Reads live GPU shallow-water simulation state (height, water_depth, flow velocity)
-// - Beer-Lambert physical depth absorption (clear turquoise shallows -> deep ocean navy)
-// - True screen-space refraction of underwater seabed & rocks
-// - Dual-phase flow-advected river/waterfall normals + Gerstner wave ripples
-// - Shoreline contact foam + live velocity-driven rapids & waterfall whitewater foam
-// - Schlick Fresnel sky reflections + GGX sun specular highlights
+// Ultra-Wet Glossy Liquid Water Shader:
+// - Live GPU shallow-water heightfield & flow velocity
+// - Real-time 14-step heightfield reflection raymarch (mountains & snow peaks reflect in lakes & bays!)
+// - 6-octave crisp capillary ripples + sparkling micro-facet sun glitter
+// - Screen-space depth refraction + Beer-Lambert crystal-clear turquoise -> sapphire absorption
+// - Translucent shoreline lapping surf foam + velocity-driven rapids & waterfall whitewater
 
 struct FrameUniforms {
     view_proj: mat4x4<f32>,
@@ -18,6 +17,7 @@ struct FrameUniforms {
     region_extra: vec4<f32>,
     cursor_ring: vec4<f32>,
     viewport: vec4<f32>,
+    env_extra: vec4<f32>, // x = snow_line
     spring_markers: array<vec4<f32>, 8>,
 }
 
@@ -89,7 +89,6 @@ fn vs_main(in: WaterVertIn) -> VsOut {
     let sea = frame.sun_dir.w;
     let time = frame.camera_pos.w;
     let wave_amp = frame.style_params.z;
-
     let is_outer = in.is_outer;
 
     var water_y = sea;
@@ -107,7 +106,6 @@ fn vs_main(in: WaterVertIn) -> VsOut {
 
         if (depth > 0.015) {
             water_y = h_c + depth;
-            // Smooth water surface normal across neighbors (ignoring dry neighbors to avoid cliff spikes)
             let sl = sample_cell(ix - 1, iz);
             let sr = sample_cell(ix + 1, iz);
             let st = sample_cell(ix, iz - 1);
@@ -118,25 +116,23 @@ fn vs_main(in: WaterVertIn) -> VsOut {
             let wb = select(water_y, sb.x + sb.y, sb.y > 0.02);
             surf_n = normalize(vec3<f32>(wl - wr, 2.0, wt - wb));
         } else {
-            // Tuck dry vertices safely below terrain so they never poke through
-            water_y = h_c - 1.1;
+            water_y = h_c - 1.25;
             depth = 0.0;
         }
     } else {
-        // Seamlessly match inner border water depth at the world edge, then deepen smoothly toward horizon
         let bx = clamp(gx, 0.0, w_f - 1.0);
         let bz = clamp(gz, 0.0, d_f - 1.0);
         let s_b = sample_cell(i32(round(bx)), i32(round(bz)));
         let out_dist = length(vec2<f32>(gx - bx, gz - bz));
-        let edge_depth = max(s_b.y, max(sea - s_b.x, 1.5));
-        depth = mix(edge_depth, 26.0, smoothstep(0.0, 55.0, out_dist));
+        let edge_depth = max(s_b.y, max(sea - s_b.x, 2.0));
+        depth = mix(edge_depth, 28.0, smoothstep(0.0, 65.0, out_dist));
     }
 
-    // Gentle multi-directional Gerstner vertical swell (damped cleanly near shorelines)
-    let swell_mask = smoothstep(0.15, 2.4, depth);
-    let w1 = sin(gx * 0.16 + gz * 0.09 + time * 1.75) * 0.52;
-    let w2 = sin(gx * -0.11 + gz * 0.21 + time * 2.35) * 0.34;
-    let w3 = sin(gx * 0.31 - gz * 0.27 + time * 3.10) * 0.14;
+    // Multi-directional Gerstner swell (gently damped in shallow water)
+    let swell_mask = smoothstep(0.15, 2.6, depth);
+    let w1 = sin(gx * 0.14 + gz * 0.08 + time * 1.70) * 0.50;
+    let w2 = sin(gx * -0.10 + gz * 0.19 + time * 2.25) * 0.34;
+    let w3 = sin(gx * 0.28 - gz * 0.24 + time * 3.05) * 0.16;
     water_y += (w1 + w2 + w3) * wave_amp * swell_mask;
 
     let world_pos = vec3<f32>(gx * scale, water_y * scale, gz * scale);
@@ -169,26 +165,28 @@ fn vnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// 6-octave crisp liquid wave & capillary ripple heightfield
 fn wave_height_fn(p: vec2<f32>, t: f32) -> f32 {
     var h = 0.0;
-    h += vnoise(p * 0.36 + vec2<f32>(t * 0.55, t * 0.32)) * 0.50;
-    h += vnoise(p * 0.82 - vec2<f32>(t * 0.48, -t * 0.61)) * 0.30;
-    h += vnoise(p * 1.95 + vec2<f32>(-t * 0.85, t * 0.72)) * 0.15;
-    h += vnoise(p * 4.10 + vec2<f32>(t * 1.15, -t * 0.95)) * 0.05;
+    h += vnoise(p * 0.26 + vec2<f32>(t * 0.42, t * 0.26)) * 0.36;
+    h += vnoise(p * 0.58 - vec2<f32>(t * 0.48, -t * 0.56)) * 0.26;
+    h += vnoise(p * 1.25 + vec2<f32>(-t * 0.78, t * 0.65)) * 0.18;
+    h += vnoise(p * 2.65 + vec2<f32>(t * 1.05, -t * 0.92)) * 0.11;
+    h += vnoise(p * 5.40 - vec2<f32>(t * 1.45, t * 1.28)) * 0.06;
+    h += vnoise(p * 10.5 + vec2<f32>(-t * 1.90, -t * 1.65)) * 0.03;
     return h;
 }
 
-// Dual-phase flow-advected procedural ripple normal so rivers visibly rush downstream!
 fn flow_normal(xz: vec2<f32>, vel: vec2<f32>, t: f32, amp: f32) -> vec3<f32> {
-    let eps = 0.22;
-    let flow = clamp(vel, vec2<f32>(-4.5), vec2<f32>(4.5)) * 0.42;
+    let eps = 0.16;
+    let flow = clamp(vel, vec2<f32>(-4.5), vec2<f32>(4.5)) * 0.44;
 
-    let phase0 = fract(t * 0.35);
-    let phase1 = fract(t * 0.35 + 0.5);
+    let phase0 = fract(t * 0.36);
+    let phase1 = fract(t * 0.36 + 0.5);
     let blend = abs(2.0 * phase0 - 1.0);
 
-    let p0 = xz - flow * phase0 * 2.4;
-    let p1 = xz - flow * phase1 * 2.4 + vec2<f32>(37.2, 19.8);
+    let p0 = xz - flow * phase0 * 2.6;
+    let p1 = xz - flow * phase1 * 2.6 + vec2<f32>(37.2, 19.8);
 
     let h0c = wave_height_fn(p0, t);
     let h0x = wave_height_fn(p0 + vec2<f32>(eps, 0.0), t);
@@ -201,7 +199,7 @@ fn flow_normal(xz: vec2<f32>, vel: vec2<f32>, t: f32, amp: f32) -> vec3<f32> {
     let dhx = mix(h0x - h0c, h1x - h1c, blend) / eps;
     let dhz = mix(h0z - h0c, h1z - h1c, blend) / eps;
 
-    let strength = (0.34 + length(flow) * 0.26) * clamp(amp * 2.2 + 0.55, 0.35, 1.8);
+    let strength = (0.36 + length(flow) * 0.28) * clamp(amp * 2.1 + 0.55, 0.35, 1.85);
     return normalize(vec3<f32>(-dhx * strength, 1.0, -dhz * strength));
 }
 
@@ -212,24 +210,64 @@ fn linearize_depth(d: f32, near: f32, far: f32) -> f32 {
 fn sample_shadow(shadow_pos: vec4<f32>) -> f32 {
     let proj = shadow_pos.xyz / shadow_pos.w;
     let uv = vec2<f32>(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
-    if (uv.x < 0.01 || uv.x > 0.99 || uv.y < 0.01 || uv.y > 0.99 || proj.z > 1.0 || proj.z < 0.0) {
+    if (uv.x < 0.005 || uv.x > 0.995 || uv.y < 0.005 || uv.y > 0.995 || proj.z > 1.0 || proj.z < 0.0) {
         return 1.0;
     }
-    return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, proj.z - 0.0018);
+    return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, proj.z - 0.0014);
 }
 
 fn sky_reflection(dir: vec3<f32>, sun_dir: vec3<f32>) -> vec3<f32> {
     let up = clamp(dir.y, 0.0, 1.0);
-    let h_t = pow(1.0 - up, 2.3);
+    let h_t = pow(1.0 - up, 2.4);
     var col = mix(pal.sky_zenith.rgb, pal.sky_horizon.rgb, h_t);
     let s_dot = max(dot(dir, sun_dir), 0.0);
-    col += pal.sun_color.rgb * (pow(s_dot, 12.0) * 0.3 + pow(s_dot, 80.0) * 0.8);
+    col += pal.sun_color.rgb * (pow(s_dot, 12.0) * 0.16 + pow(s_dot, 96.0) * 0.55);
     return col;
+}
+
+// Real-time 14-step heightfield reflection raymarch so mountains, snow peaks & cliffs reflect in water!
+fn trace_terrain_reflection(origin: vec3<f32>, refl_dir: vec3<f32>, sun_dir: vec3<f32>) -> vec4<f32> {
+    let w_f = frame.world_info.x;
+    let d_f = frame.world_info.z;
+    let snow_line = frame.env_extra.x;
+    let sea = frame.sun_dir.w;
+
+    var t = 4.5;
+    for (var step = 0; step < 14; step = step + 1) {
+        let p = origin + refl_dir * t;
+        if (p.x < 1.0 || p.x >= w_f - 2.0 || p.z < 1.0 || p.z >= d_f - 2.0) {
+            break;
+        }
+        let ix = i32(p.x);
+        let iz = i32(p.z);
+        let terrain_h = sample_cell(ix, iz).x;
+        if (p.y < terrain_h) {
+            // Estimate reflected mountain color (snow peak, cliff rock, or lush hillside)
+            let hl = sample_cell(ix - 1, iz).x;
+            let hr = sample_cell(ix + 1, iz).x;
+            let ht = sample_cell(ix, iz - 1).x;
+            let hb = sample_cell(ix, iz + 1).x;
+            let tn = normalize(vec3<f32>(hl - hr, 2.0, ht - hb));
+            let ndl = max(dot(tn, sun_dir), 0.0);
+
+            var base_c = mix(pal.rock.rgb, pal.grass.rgb, smoothstep(0.55, 0.82, tn.y));
+            let snow_m = smoothstep(snow_line - 6.0, snow_line + 8.0, terrain_h) * smoothstep(0.58, 0.84, tn.y);
+            base_c = mix(base_c, pal.snow.rgb, snow_m);
+            let sand_m = (1.0 - smoothstep(sea + 1.0, sea + 5.0, terrain_h)) * smoothstep(0.55, 0.82, tn.y);
+            base_c = mix(base_c, pal.sand.rgb, sand_m);
+
+            let lit_c = base_c * (pal.sun_color.rgb * ndl * 0.82 + pal.sky_horizon.rgb * 0.34);
+            let fade = clamp(1.0 - t / 180.0, 0.15, 1.0);
+            return vec4<f32>(lit_c, fade);
+        }
+        t += 4.5 + f32(step) * 1.45;
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    if (in.water_depth < 0.025) {
+    if (in.water_depth < 0.022) {
         discard;
     }
 
@@ -242,16 +280,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let wave_amp = frame.style_params.z;
     let clarity = clamp(frame.style_params.w, 0.25, 2.5);
 
-    // Combine macroscopic flowing surface normal with flow-advected capillary ripple normal
+    // Crisp liquid ripple normal + macroscopic surface slope
     let ripple_n = flow_normal(pos.xz, in.velocity, time, wave_amp);
     let macro_n = normalize(in.surf_normal);
+    // Keep ripples slightly sharper at mid/near range, smooth slightly at far distance to prevent shimmer noise
+    let dist_damp = 1.0 / (1.0 + dist * 0.0022);
     let n = normalize(vec3<f32>(
-        macro_n.x + ripple_n.x * 0.72,
+        macro_n.x + ripple_n.x * 0.82 * dist_damp,
         macro_n.y,
-        macro_n.z + ripple_n.z * 0.72
+        macro_n.z + ripple_n.z * 0.82 * dist_damp
     ));
 
-    // Screen UV & true water column thickness from scene_depth_tex
+    // Screen UV & true water column thickness
     let vp_size = max(frame.viewport.xy, vec2<f32>(1.0));
     let screen_uv = in.clip_pos.xy / vp_size;
     let max_coord = vec2<i32>(vp_size) - vec2<i32>(1, 1);
@@ -261,11 +301,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let lin_water = linearize_depth(in.clip_pos.z, frame.viewport.z, frame.viewport.w);
     let view_thickness = max(lin_scene - lin_water, 0.0);
 
-    // Use minimum of view thickness and simulated vertical water depth for crisp shorelines & seamless ocean edge
     let eff_depth = select(min(view_thickness, in.water_depth * 2.2), in.water_depth * 2.2, in.is_outer > 0.5);
 
-    // Screen-space refraction with silhouette safety check
-    let refract_strength = 0.018 * clamp(eff_depth * 0.45, 0.0, 1.0) / (1.0 + dist * 0.008);
+    // Crisp liquid screen-space refraction of underwater seabed, pebbles & caustics
+    let refract_strength = 0.024 * clamp(eff_depth * 0.48, 0.0, 1.0) / (1.0 + dist * 0.006);
     let refract_uv = clamp(screen_uv + n.xz * refract_strength, vec2<f32>(0.002), vec2<f32>(0.998));
     let ref_coord = clamp(vec2<i32>(refract_uv * vp_size), vec2<i32>(0, 0), max_coord);
     let ref_depth_raw = textureLoad(scene_depth_tex, ref_coord, 0);
@@ -273,66 +312,77 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let safe_uv = select(screen_uv, refract_uv, lin_ref >= lin_water - 0.15);
     let bg_color = textureSampleLevel(scene_color_tex, linear_sampler, safe_uv, 0.0).rgb;
 
-    // Beer-Lambert optical absorption (crystal clear turquoise shallows -> deep oceanic navy)
+    // Beer-Lambert optical absorption (crystal-clear liquid lip -> luminous turquoise -> deep reflective ocean)
     let absorb_depth = eff_depth / clarity;
-    let transmittance = exp(-absorb_depth * vec3<f32>(0.42, 0.15, 0.085));
+    let transmittance = exp(-absorb_depth * vec3<f32>(0.46, 0.16, 0.095));
     let shallow_tint = pal.water_shallow.rgb;
     let deep_tint = pal.water_deep.rgb;
 
     let shadow = sample_shadow(in.shadow_pos);
-    let sun_lit = 0.42 + 0.58 * shadow;
+    let sun_lit = 0.44 + 0.56 * shadow;
 
-    // Subsurface scattering in wave crests & shallow sun-lit water
-    let sss_angle = pow(max(dot(view_dir, -sun_dir + n * 0.45), 0.0), 3.0);
-    let sss = shallow_tint * (0.28 + 0.55 * sss_angle) * exp(-absorb_depth * 0.12) * sun_lit;
+    // Rich subsurface turquoise glow in sunlit wave crests & shallow lagoons
+    let sss_angle = pow(max(dot(view_dir, -sun_dir + n * 0.55), 0.0), 3.2);
+    let sss = shallow_tint * (0.26 + 0.65 * sss_angle) * exp(-absorb_depth * 0.10) * sun_lit;
 
-    let body_col = mix(deep_tint * (0.65 + 0.35 * shadow), shallow_tint * sun_lit, exp(-absorb_depth * 0.22)) + sss;
-    var water_col = mix(body_col, bg_color * mix(vec3<f32>(1.0), shallow_tint * 1.4, 0.22), transmittance);
+    let body_col = mix(deep_tint * (0.62 + 0.38 * shadow), shallow_tint * sun_lit, exp(-absorb_depth * 0.20)) + sss;
+    var water_col = mix(body_col, bg_color * mix(vec3<f32>(1.0), shallow_tint * 1.35, 0.18), transmittance);
 
-    // Schlick Fresnel sky reflection + GGX sun specular sparkle
+    // Physical Schlick Fresnel (IOR 1.333 -> glossy mirror-like reflections at grazing angles!)
     let ndv = max(dot(n, view_dir), 0.0);
-    let fresnel = clamp(0.03 + 0.97 * pow(1.0 - ndv, 4.6), 0.0, 0.94);
-    let refl_dir = reflect(-view_dir, n);
-    let refl_col = sky_reflection(vec3<f32>(refl_dir.x, max(refl_dir.y, 0.02), refl_dir.z), sun_dir);
-    water_col = mix(water_col, refl_col, fresnel * 0.84);
+    let fresnel = clamp(0.028 + 0.972 * pow(1.0 - ndv, 4.4), 0.0, 0.96);
+    let refl_dir = normalize(reflect(-view_dir, n));
+    let safe_refl_dir = normalize(vec3<f32>(refl_dir.x, max(refl_dir.y, 0.03), refl_dir.z));
 
-    // Crisp sun specular highlight + secondary wide sheen
+    var refl_col = sky_reflection(safe_refl_dir, sun_dir);
+    // Add real-time mountain & hillside reflection in lakes, bays & coves!
+    if (in.is_outer < 0.5) {
+        let terrain_refl = trace_terrain_reflection(pos + vec3<f32>(0.0, 0.2, 0.0), safe_refl_dir, sun_dir);
+        refl_col = mix(refl_col, terrain_refl.rgb, terrain_refl.a * 0.85);
+    }
+
+    water_col = mix(water_col, refl_col, fresnel * 0.92);
+
+    // Liquid sun specular: razor-sharp glossy GGX highlight + sparkling micro-wavelet glitter!
     let half_v = normalize(sun_dir + view_dir);
     let ndh = max(dot(n, half_v), 0.0);
-    let spec_tight = pow(ndh, 320.0) * 3.4 * shadow;
-    let spec_broad = pow(ndh, 32.0) * 0.22 * shadow;
-    water_col += pal.sun_color.rgb * (spec_tight + spec_broad);
+    let glitter_n = normalize(vec3<f32>(ripple_n.x * 1.65, 1.0, ripple_n.z * 1.65));
+    let glitter = pow(max(dot(glitter_n, half_v), 0.0), 520.0) * 5.2 * shadow;
+    let spec_tight = pow(ndh, 280.0) * 3.8 * shadow;
+    let spec_sheen = pow(ndh, 36.0) * 0.22 * shadow;
+    water_col += pal.sun_color.rgb * (spec_tight + spec_sheen + glitter);
 
     // =========================================================================
-    // Realistic Animated Foam: Shoreline Contact + Flowing Rapids / Waterfalls!
+    // Delicate Translucent Shoreline Surf Foam + Live Rapids / Waterfall Whitewater
     // =========================================================================
     let speed = length(in.velocity);
     let slope_steep = clamp(1.0 - macro_n.y, 0.0, 1.0);
-    let foam_noise = vnoise(pos.xz * 0.85 - in.velocity * time * 0.25 + vec2<f32>(time * 0.4, -time * 0.3))
-        * 0.6 + vnoise(pos.xz * 2.1 + vec2<f32>(-time * 0.6, time * 0.5)) * 0.4;
+    let foam_noise = vnoise(pos.xz * 0.95 - in.velocity * time * 0.25 + vec2<f32>(time * 0.42, -time * 0.30)) * 0.58
+        + vnoise(pos.xz * 2.4 + vec2<f32>(-time * 0.65, time * 0.52)) * 0.42;
 
-    // 1. Shoreline lapping foam ribbon
-    let shore_band = 1.0 - smoothstep(0.05, 1.35, min(view_thickness, in.water_depth));
-    let lap_wave = sin(min(view_thickness, in.water_depth) * 7.0 - time * 2.8 + foam_noise * 3.2) * 0.5 + 0.5;
-    let shore_foam = shore_band * smoothstep(0.32, 0.68, foam_noise * 0.72 + lap_wave * 0.45) * (1.0 - in.is_outer);
+    // Gentle lacy shoreline surf ribbon (softer & more liquid than a hard white outline!)
+    let shore_d = min(view_thickness, in.water_depth);
+    let shore_band = (1.0 - smoothstep(0.06, 1.45, shore_d)) * smoothstep(0.0, 0.14, shore_d);
+    let lap_wave = sin(shore_d * 6.5 - time * 2.6 + foam_noise * 3.5) * 0.5 + 0.5;
+    let shore_foam = shore_band * smoothstep(0.38, 0.78, foam_noise * 0.65 + lap_wave * 0.48) * (1.0 - in.is_outer) * 0.72;
 
-    // 2. Rapids, turbulent streams & waterfall whitewater foam (from live GPU velocity & slope!)
-    let rapids_energy = smoothstep(0.55, 2.4, speed) * 0.82 + smoothstep(0.05, 0.28, slope_steep) * 0.95;
-    let rapids_foam = clamp(rapids_energy * smoothstep(0.24, 0.68, foam_noise + rapids_energy * 0.25), 0.0, 0.95);
+    // Live whitewater rapids & waterfall cascades from GPU velocity + slope
+    let rapids_energy = smoothstep(0.65, 2.5, speed) * 0.80 + smoothstep(0.06, 0.30, slope_steep) * 0.92;
+    let rapids_foam = clamp(rapids_energy * smoothstep(0.28, 0.72, foam_noise + rapids_energy * 0.22), 0.0, 0.92);
 
-    let total_foam = clamp(shore_foam * 0.88 + rapids_foam, 0.0, 0.96);
-    let foam_col = mix(pal.sky_horizon.rgb * 0.85, vec3<f32>(0.98, 0.99, 1.0) * pal.sun_color.rgb * 0.85, 0.45 + 0.55 * shadow);
+    let total_foam = clamp(shore_foam + rapids_foam, 0.0, 0.94);
+    let foam_col = mix(pal.sky_horizon.rgb * 0.82, vec3<f32>(0.98, 0.99, 1.0) * pal.sun_color.rgb * 0.55, 0.45 + 0.55 * shadow);
     water_col = mix(water_col, foam_col, total_foam);
 
-    // Smooth shoreline edge alpha feathering
-    let edge_alpha = smoothstep(0.025, 0.22, in.water_depth) * smoothstep(0.0, 0.14, max(view_thickness, in.is_outer * 10.0));
+    // Crystal-clear glassy shoreline lip feathering
+    let edge_alpha = smoothstep(0.022, 0.26, in.water_depth) * smoothstep(0.0, 0.18, max(view_thickness, in.is_outer * 10.0));
 
-    // Atmospheric fog matching sky & terrain seamlessly
+    // Regional atmospheric aerial perspective
     let fog_density = frame.style_params.y;
-    let fog_dist = max(dist - 140.0, 0.0);
-    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * 1.1), 0.0, 0.92);
-    let sun_scatter = pow(max(dot(-view_dir, sun_dir), 0.0), 6.0);
-    let fog_col = mix(pal.sky_horizon.rgb, pal.sun_color.rgb * 0.55, sun_scatter * 0.25);
+    let fog_dist = max(dist - 145.0, 0.0);
+    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * 1.05), 0.0, 0.90);
+    let sun_scatter = pow(max(dot(-view_dir, sun_dir), 0.0), 5.0);
+    let fog_col = mix(pal.sky_horizon.rgb, pal.sun_color.rgb * 0.55, sun_scatter * 0.28);
     water_col = mix(water_col, fog_col, fog_f);
 
     return vec4<f32>(water_col, clamp(edge_alpha, 0.0, 1.0));

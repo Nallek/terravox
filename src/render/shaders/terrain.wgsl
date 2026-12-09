@@ -1,3 +1,9 @@
+// High-Detail Stylized Procedural Terrain Shader:
+// - Silky continuous sub-pixel biome blending (zero voxel stair-stepping along grass/rock/snow/sand!)
+// - Triplanar Voronoi cellular cliff stone, river cobbles, painterly meadow grass & soft snowdrifts
+// - 16-tap Vogel-disk PCF 4096px soft shadows + fake warm ground-bounce GI + glossy wet shorelines
+// - Dual-layer animated underwater caustics + regional aerial perspective
+
 struct FrameUniforms {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -10,6 +16,7 @@ struct FrameUniforms {
     region_extra: vec4<f32>,
     cursor_ring: vec4<f32>,
     viewport: vec4<f32>,
+    env_extra: vec4<f32>, // x = snow_line
     spring_markers: array<vec4<f32>, 8>,
 }
 
@@ -39,8 +46,8 @@ struct VertexIn {
     @location(1) ao: f32,
     @location(2) normal: vec3<f32>,
     @location(3) wetness: f32,
-    @location(4) mat_a: vec4<f32>, // [Grass, Rock, Snow, Sand]
-    @location(5) mat_b: vec4<f32>, // [Dirt, Moss, Basalt, flow_wear]
+    @location(4) mat_a: vec4<f32>, // explicit override [Grass, Rock, Snow, Sand]
+    @location(5) mat_b: vec4<f32>, // explicit override [Dirt, Moss, Basalt, flow_wear]
 }
 
 struct VsOut {
@@ -64,8 +71,7 @@ fn vs_main(in: VertexIn) -> VsOut {
     out.mat_a = in.mat_a;
     out.mat_b = in.mat_b;
     out.clip_pos = frame.view_proj * vec4<f32>(in.position, 1.0);
-    // Normal-offset shadow coordinate to eliminate acne cleanly
-    let shadow_world = in.position + out.normal * 0.55;
+    let shadow_world = in.position + out.normal * 0.48;
     out.shadow_pos = frame.light_view_proj * vec4<f32>(shadow_world, 1.0);
     return out;
 }
@@ -74,6 +80,12 @@ fn hash21(p: vec2<f32>) -> f32 {
     let p3 = fract(vec3<f32>(p.xyx) * 0.1031);
     let d = dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * d);
+}
+
+fn hash22(p: vec2<f32>) -> vec2<f32> {
+    let p3 = fract(vec3<f32>(p.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let d = dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy + d);
 }
 
 fn vnoise(p: vec2<f32>) -> f32 {
@@ -93,13 +105,38 @@ fn fbm2(p: vec2<f32>) -> f32 {
     var q = p;
     for (var i = 0; i < 4; i = i + 1) {
         v += a * vnoise(q);
-        q = mat2x2<f32>(0.8, 0.6, -0.6, 0.8) * q * 2.07;
+        q = mat2x2<f32>(0.8, 0.6, -0.6, 0.8) * q * 2.06;
         a *= 0.5;
     }
     return v;
 }
 
-// Triplanar procedural detail (zero UV stretch on vertical cliffs, arches & overhangs!)
+// Crisp cellular Voronoi for angular cliff stone blocks & smooth river pebbles!
+fn voronoi_edge(p: vec2<f32>) -> vec2<f32> {
+    let n = floor(p);
+    let f = fract(p);
+    var md1 = 8.0;
+    var md2 = 8.0;
+    var cell_id = 0.0;
+    for (var j = -1; j <= 1; j = j + 1) {
+        for (var i = -1; i <= 1; i = i + 1) {
+            let g = vec2<f32>(f32(i), f32(j));
+            let o = hash22(n + g);
+            let r = g + o - f;
+            let d = dot(r, r);
+            if (d < md1) {
+                md2 = md1;
+                md1 = d;
+                cell_id = o.x;
+            } else if (d < md2) {
+                md2 = d;
+            }
+        }
+    }
+    let edge = sqrt(md2) - sqrt(md1);
+    return vec2<f32>(edge, cell_id);
+}
+
 fn triplanar_fbm(p: vec3<f32>, n: vec3<f32>, scale: f32) -> f32 {
     let bw = pow(abs(n), vec3<f32>(4.0));
     let w = bw / max(bw.x + bw.y + bw.z, 1e-4);
@@ -109,38 +146,44 @@ fn triplanar_fbm(p: vec3<f32>, n: vec3<f32>, scale: f32) -> f32 {
     return yz * w.x + xz * w.y + xy * w.z;
 }
 
-fn sample_shadow_pcf(shadow_pos: vec4<f32>) -> f32 {
-    let proj = shadow_pos.xyz / shadow_pos.w;
-    let uv = vec2<f32>(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
-    if (uv.x < 0.01 || uv.x > 0.99 || uv.y < 0.01 || uv.y > 0.99 || proj.z > 1.0 || proj.z < 0.0) {
-        return 1.0;
-    }
-    let texel = 1.0 / 2048.0;
-    let bias = 0.0012;
-    let depth = proj.z - bias;
-
-    var sum = 0.0;
-    for (var y = -1; y <= 1; y = y + 1) {
-        for (var x = -1; x <= 1; x = x + 1) {
-            sum += textureSampleCompareLevel(
-                shadow_map,
-                shadow_sampler,
-                uv + vec2<f32>(f32(x), f32(y)) * texel * 1.45,
-                depth
-            );
-        }
-    }
-    return sum / 9.0;
+fn triplanar_stone(p: vec3<f32>, n: vec3<f32>, scale: f32) -> vec2<f32> {
+    let bw = pow(abs(n), vec3<f32>(4.0));
+    let w = bw / max(bw.x + bw.y + bw.z, 1e-4);
+    let xy = voronoi_edge(p.xy * scale * vec2<f32>(0.85, 1.35));
+    let yz = voronoi_edge(p.yz * scale * vec2<f32>(1.35, 0.85));
+    let xz = voronoi_edge(p.xz * scale);
+    return yz * w.x + xz * w.y + xy * w.z;
 }
 
-// Animated underwater caustics pattern
+// 16-tap rotated Vogel-disk PCF soft shadows over 4096px shadow map
+fn sample_shadow_pcf(shadow_pos: vec4<f32>, world_xz: vec2<f32>) -> f32 {
+    let proj = shadow_pos.xyz / shadow_pos.w;
+    let uv = vec2<f32>(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+    if (uv.x < 0.005 || uv.x > 0.995 || uv.y < 0.005 || uv.y > 0.995 || proj.z > 1.0 || proj.z < 0.0) {
+        return 1.0;
+    }
+    let texel = 1.0 / 4096.0;
+    let depth = proj.z - 0.00085;
+    let rot = hash21(world_xz * 13.7) * 6.28318;
+    let golden = 2.3999632;
+
+    var sum = 0.0;
+    for (var i = 0; i < 16; i = i + 1) {
+        let r = sqrt((f32(i) + 0.5) / 16.0) * 2.4;
+        let theta = f32(i) * golden + rot;
+        let off = vec2<f32>(cos(theta), sin(theta)) * r * texel;
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + off, depth);
+    }
+    return sum / 16.0;
+}
+
+// Dual-layer shimmering underwater caustics
 fn caustics(xz: vec2<f32>, t: f32) -> f32 {
-    let p1 = xz * 0.24 + vec2<f32>(t * 0.35, t * 0.22);
-    let p2 = xz * 0.31 - vec2<f32>(t * 0.28, -t * 0.31);
+    let p1 = xz * 0.28 + vec2<f32>(t * 0.34, t * 0.21);
+    let p2 = xz * 0.37 - vec2<f32>(t * 0.27, -t * 0.30);
     let n1 = abs(vnoise(p1) * 2.0 - 1.0);
     let n2 = abs(vnoise(p2) * 2.0 - 1.0);
-    let c = pow(1.0 - min(n1, n2), 3.2);
-    return clamp(c, 0.0, 1.0);
+    return pow(clamp(1.0 - min(n1, n2), 0.0, 1.0), 3.4);
 }
 
 @fragment
@@ -153,32 +196,61 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sun_dir = normalize(frame.sun_dir.xyz);
     let time = frame.camera_pos.w;
     let sea_level = frame.sun_dir.w;
+    let snow_line = frame.env_extra.x;
     let stylize = frame.style_params.x;
-
-    // Normalize material weights
-    var w_grass = in.mat_a.x;
-    var w_rock = in.mat_a.y;
-    var w_snow = in.mat_a.z;
-    var w_sand = in.mat_a.w;
-    var w_dirt = in.mat_b.x;
-    var w_moss = in.mat_b.y;
-    var w_basalt = in.mat_b.z;
+    let wet = clamp(in.wetness, 0.0, 1.0);
     let flow_wear = clamp(in.mat_b.w, 0.0, 1.0);
 
-    // High-detail slope & triplanar micro-variation
-    let macro_var = fbm2(pos.xz * 0.045);
-    let micro_detail = triplanar_fbm(pos, base_n, 0.28);
-    let fine_grain = triplanar_fbm(pos + vec3<f32>(17.3, 4.1, 9.2), base_n, 0.95);
+    // Multi-scale organic procedural textures
+    let macro_var = fbm2(pos.xz * 0.022);
+    let meso_var = fbm2(pos.xz * 0.075 + vec2<f32>(11.4, -7.2));
+    let micro_detail = triplanar_fbm(pos, base_n, 0.24);
+    let fine_grain = triplanar_fbm(pos + vec3<f32>(17.3, 4.1, 9.2), base_n, 0.88);
+    let pebble_vor = voronoi_edge(pos.xz * 0.72);
 
-    // Enhance rock visibility automatically on steep cliffs & overhangs for crisp geological readability
-    let cliff_steep = smoothstep(0.68, 0.38, base_n.y);
-    let grass_to_rock = w_grass * cliff_steep * 0.85;
-    w_grass -= grass_to_rock;
-    w_rock += grass_to_rock;
+    // =========================================================================
+    // 1. Silky-Smooth Sub-Pixel Continuous Biome Blending (ZERO Stair-Stepping!)
+    // =========================================================================
+    let bio_jitter = (macro_var - 0.5) * 8.5 + (meso_var - 0.5) * 3.8;
+    let slope_up = clamp(base_n.y, 0.0, 1.0);
 
-    let snow_to_rock = w_snow * smoothstep(0.55, 0.28, base_n.y) * 0.78;
-    w_snow -= snow_to_rock;
-    w_rock += snow_to_rock;
+    // Sand on beaches & shallow submerged coves (gentle slopes near sea_level)
+    let w_sand_auto = (1.0 - smoothstep(sea_level + 1.2, sea_level + 5.2, pos.y + bio_jitter * 0.35))
+        * smoothstep(0.54, 0.82, slope_up);
+
+    // Alpine snowdrifts settling smoothly on high-altitude gentle slopes & hollows
+    let snow_alt = smoothstep(snow_line - 6.5, snow_line + 8.5, pos.y + bio_jitter);
+    let snow_slope = smoothstep(0.56, 0.84, slope_up + (micro_detail - 0.5) * 0.16);
+    let w_snow_auto = snow_alt * snow_slope;
+
+    // Lush emerald moss along damp sheltered banks, river corridors & lower ledges
+    let damp_zone = (1.0 - smoothstep(sea_level + 2.0, sea_level + 24.0, pos.y)) * smoothstep(0.42, 0.72, slope_up);
+    let w_moss_auto = clamp((wet * 0.55 + flow_wear * 0.45) * damp_zone + smoothstep(0.52, 0.76, meso_var) * 0.28 * damp_zone, 0.0, 0.85);
+
+    // Cliff rock naturally emerges on steeper slopes & high alpine ridges
+    let rock_slope = 1.0 - smoothstep(0.64, 0.86, slope_up + (micro_detail - 0.5) * 0.12);
+    let high_crag = smoothstep(snow_line - 18.0, snow_line + 2.0, pos.y + bio_jitter * 0.7) * (1.0 - smoothstep(0.74, 0.93, slope_up));
+    let w_rock_auto = clamp(max(rock_slope, high_crag * 0.94), 0.0, 1.0);
+
+    // Warm scree/loam transition band between steep cliffs and rolling meadows
+    let w_dirt_auto = smoothstep(0.52, 0.68, slope_up) * (1.0 - smoothstep(0.68, 0.84, slope_up)) * 0.55
+        + flow_wear * 0.40 * (1.0 - w_sand_auto);
+
+    // Rolling meadows fill all remaining gentle vegetated ground
+    let w_grass_auto = max(0.0, (1.0 - w_rock_auto) * (1.0 - w_sand_auto) * (1.0 - w_snow_auto) * (1.0 - w_moss_auto * 0.6));
+
+    // Blend smoothly with any explicit painted/volcanic/sediment voxel overrides!
+    let ov_sum = in.mat_a.x + in.mat_a.y + in.mat_a.z + in.mat_a.w + in.mat_b.x + in.mat_b.y + in.mat_b.z;
+    let ov_blend = clamp(ov_sum, 0.0, 1.0);
+    let ov_inv = 1.0 / max(ov_sum, 1e-4);
+
+    var w_grass = mix(w_grass_auto, in.mat_a.x * ov_inv, ov_blend);
+    var w_rock = mix(w_rock_auto, in.mat_a.y * ov_inv, ov_blend);
+    var w_snow = mix(w_snow_auto, in.mat_a.z * ov_inv, ov_blend);
+    var w_sand = mix(w_sand_auto, in.mat_a.w * ov_inv, ov_blend);
+    var w_dirt = mix(w_dirt_auto, in.mat_b.x * ov_inv, ov_blend);
+    var w_moss = mix(w_moss_auto, in.mat_b.y * ov_inv, ov_blend);
+    var w_basalt = mix(0.0, in.mat_b.z * ov_inv, ov_blend);
 
     let total_w = max(w_grass + w_rock + w_snow + w_sand + w_dirt + w_moss + w_basalt, 1e-4);
     w_grass /= total_w;
@@ -189,38 +261,46 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     w_moss /= total_w;
     w_basalt /= total_w;
 
-    // Procedural stylized material shading per layer
-    // 1. Grass: painterly warm/cool sunlit meadow patches + blade texture
-    let grass_warm = pal.grass.rgb * vec3<f32>(1.24, 1.15, 0.78);
-    let grass_cool = pal.grass.rgb * vec3<f32>(0.76, 0.92, 0.88);
-    let col_grass = mix(grass_cool, grass_warm, smoothstep(0.3, 0.75, macro_var))
-        * (0.86 + 0.26 * fine_grain);
+    // =========================================================================
+    // 2. High-Detail Painterly Procedural Surface Albedos
+    // =========================================================================
+    // Grass: wind-swept painterly sunlit gold-olive highlands & deep cool emerald hollows
+    let wind_stroke = vnoise(pos.xz * vec2<f32>(0.55, 1.85) + vec2<f32>(macro_var * 2.5, 0.0));
+    let grass_sunlit = pal.grass.rgb * vec3<f32>(1.30, 1.18, 0.72);
+    let grass_deep = pal.grass.rgb * vec3<f32>(0.72, 0.90, 0.84);
+    let grass_flower = mix(grass_sunlit, vec3<f32>(0.68, 0.62, 0.28), smoothstep(0.76, 0.92, fine_grain) * 0.25);
+    let col_grass = mix(grass_deep, grass_flower, smoothstep(0.28, 0.74, macro_var * 0.65 + meso_var * 0.35))
+        * (0.85 + 0.26 * wind_stroke);
 
-    // 2. Rock: subtle organic geological strata + chiseled angular stone facets
-    let strata_warp = macro_var * 3.8 + micro_detail * 1.9;
-    let strata_fine = sin(pos.y * 0.55 + strata_warp) * 0.5 + 0.5;
-    let strata_micro = sin(pos.y * 1.65 + strata_warp * 1.4) * 0.5 + 0.5;
-    let strata_band = strata_fine * 0.55 + strata_micro * 0.45;
-    let rock_dark = pal.rock.rgb * vec3<f32>(0.68, 0.70, 0.76);
-    let rock_light = pal.rock.rgb * vec3<f32>(1.20, 1.16, 1.10);
-    let col_rock = mix(rock_dark, rock_light, strata_band * 0.42 + micro_detail * 0.58)
-        * (0.80 + 0.38 * fine_grain);
+    // Rock: natural domain-warped stratified cliff rock + fine fracture grain (zero cartoonish polygons!)
+    let strata_warp = macro_var * 6.0 + micro_detail * 2.8 + meso_var * 2.2;
+    let strata_broad = sin(pos.y * 0.34 + strata_warp) * 0.5 + 0.5;
+    let strata_fine = sin(pos.y * 1.15 + strata_warp * 1.55) * 0.5 + 0.5;
+    let fissure = smoothstep(0.18, 0.52, abs(triplanar_fbm(pos * vec3<f32>(1.4, 0.8, 1.4), base_n, 0.42) * 2.0 - 1.0));
+    let rock_cool = pal.rock.rgb * vec3<f32>(0.78, 0.83, 0.94);
+    let rock_warm = pal.rock.rgb * vec3<f32>(1.18, 1.08, 0.94);
+    let col_rock = mix(rock_cool, rock_warm, strata_broad * 0.55 + strata_fine * 0.25 + meso_var * 0.20)
+        * (0.76 + 0.24 * fissure) * (0.84 + 0.30 * fine_grain);
 
-    // 3. Snow: crisp alpine snow with subtle cool glacial tint in micro-hollows
-    let col_snow = mix(pal.snow.rgb * vec3<f32>(0.84, 0.91, 1.02), pal.snow.rgb * 1.06, micro_detail);
+    // Snow: soft powdery alpine snow with subtle cool glacial tint in micro-hollows
+    let snow_drift = triplanar_fbm(pos * vec3<f32>(0.6, 1.4, 0.6), base_n, 0.22);
+    let col_snow = mix(pal.snow.rgb * vec3<f32>(0.82, 0.90, 1.04), pal.snow.rgb * 1.04, snow_drift);
 
-    // 4. Sand: warm rippled beach/riverbed sand
-    let sand_ripple = sin(pos.x * 1.4 + pos.z * 1.1 + micro_detail * 4.0) * 0.5 + 0.5;
-    let col_sand = pal.sand.rgb * (0.88 + 0.16 * sand_ripple + 0.10 * fine_grain);
+    // Sand & Coastal Pebbles: smooth damp shoreline sand + smooth rounded Voronoi pebbles near water
+    let sand_ripple = sin(pos.x * 1.15 + pos.z * 0.95 + micro_detail * 3.8) * 0.5 + 0.5;
+    let pebble_mask = smoothstep(0.06, 0.24, pebble_vor.x);
+    let pebble_col = mix(pal.sand.rgb * 0.68, pal.rock.rgb * 1.05, pebble_vor.y) * (0.76 + 0.24 * pebble_mask);
+    let raw_sand = pal.sand.rgb * (0.90 + 0.12 * sand_ripple + 0.08 * fine_grain);
+    let col_sand = mix(raw_sand, pebble_col, clamp(wet * 0.48 + flow_wear * 0.55, 0.0, 0.72));
 
-    // 5. Dirt / Eroded Talus
-    let col_dirt = pal.dirt.rgb * (0.78 + 0.40 * micro_detail);
+    // Dirt / Talus Scree: warm loamy soil + fine gravel
+    let col_dirt = pal.dirt.rgb * (0.76 + 0.38 * micro_detail) * (0.84 + 0.24 * pebble_mask);
 
-    // 6. Moss: deep lush emerald bank moss
-    let col_moss = pal.moss.rgb * (0.80 + 0.36 * fine_grain);
+    // Moss: deep velvety damp moss
+    let col_moss = pal.moss.rgb * (0.78 + 0.38 * fine_grain);
 
-    // 7. Basalt: dark hexagonal/fractured volcanic stone
-    let col_basalt = pal.basalt.rgb * (0.72 + 0.52 * fine_grain);
+    // Basalt: dark fractured volcanic rock
+    let col_basalt = pal.basalt.rgb * (0.72 + 0.28 * fissure) * (0.80 + 0.38 * fine_grain);
 
     var albedo = col_grass * w_grass
         + col_rock * w_rock
@@ -230,80 +310,87 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         + col_moss * w_moss
         + col_basalt * w_basalt;
 
-    // Flow-wear river channel darkening & pebble sheen
-    let wear_tint = mix(pal.dirt.rgb * 0.65, pal.rock.rgb * 0.55, 0.5);
-    albedo = mix(albedo, wear_tint, flow_wear * 0.52);
+    // Riverbed cobble & wet flow polish
+    let wear_col = mix(pebble_col * 0.85, pal.rock.rgb * 0.58, 0.42);
+    albedo = mix(albedo, wear_col, flow_wear * 0.50);
 
-    // Wetness darkening along shorelines & active rivers
-    let wet = clamp(in.wetness, 0.0, 1.0);
-    albedo *= mix(1.0, 0.56, wet * 0.85);
+    // Soaked wet shoreline darkening (physically accurate porous darkening when wet!)
+    let wet_soaked = smoothstep(0.05, 0.95, wet);
+    albedo *= mix(1.0, 0.52, wet_soaked * 0.85);
 
-    // Perturb shading normal subtly using procedural micro-relief for high-detail crispness
-    let bump_eps = 0.18;
-    let gx = triplanar_fbm(pos + vec3<f32>(bump_eps, 0.0, 0.0), base_n, 0.55)
-        - triplanar_fbm(pos - vec3<f32>(bump_eps, 0.0, 0.0), base_n, 0.55);
-    let gy = triplanar_fbm(pos + vec3<f32>(0.0, bump_eps, 0.0), base_n, 0.55)
-        - triplanar_fbm(pos - vec3<f32>(0.0, bump_eps, 0.0), base_n, 0.55);
-    let gz = triplanar_fbm(pos + vec3<f32>(0.0, 0.0, bump_eps), base_n, 0.55)
-        - triplanar_fbm(pos - vec3<f32>(0.0, 0.0, bump_eps), base_n, 0.55);
-    let bump_strength = mix(0.65, 1.45, w_rock + w_basalt + w_dirt * 0.5);
-    let n = normalize(base_n - vec3<f32>(gx, gy, gz) * bump_strength * 0.55);
+    // =========================================================================
+    // 3. Multi-Scale Tactile Normal Perturbation (Soft on Meadows, Crisp on Cliffs)
+    // =========================================================================
+    let bump_eps = 0.22;
+    let gx = triplanar_fbm(pos + vec3<f32>(bump_eps, 0.0, 0.0), base_n, 0.48)
+        - triplanar_fbm(pos - vec3<f32>(bump_eps, 0.0, 0.0), base_n, 0.48);
+    let gy = triplanar_fbm(pos + vec3<f32>(0.0, bump_eps, 0.0), base_n, 0.48)
+        - triplanar_fbm(pos - vec3<f32>(0.0, bump_eps, 0.0), base_n, 0.48);
+    let gz = triplanar_fbm(pos + vec3<f32>(0.0, 0.0, bump_eps), base_n, 0.48)
+        - triplanar_fbm(pos - vec3<f32>(0.0, 0.0, bump_eps), base_n, 0.48);
+    let bump_strength = mix(0.32, 1.25, w_rock + w_basalt + w_dirt * 0.45) * (1.0 - wet_soaked * 0.38);
+    let n = normalize(base_n - vec3<f32>(gx, gy, gz) * bump_strength * 0.48);
 
-    // Lighting: Directional Sun + PCF Soft Shadows + Stylized-PBR shading ramp
+    // =========================================================================
+    // 4. Scenic Stylized-PBR Lighting, 4K PCF Soft Shadows & Bounce GI
+    // =========================================================================
     let ndl_raw = dot(n, sun_dir);
-    let shadow = sample_shadow_pcf(in.shadow_pos);
+    let shadow = sample_shadow_pcf(in.shadow_pos, pos.xz);
 
-    // Blend smoothly between crisp PBR diffuse and painterly stylized stepped wrap-lighting
     let pbr_diff = max(ndl_raw, 0.0);
-    let styl_diff = smoothstep(-0.04, 0.48, ndl_raw) * 0.68 + smoothstep(0.42, 0.90, ndl_raw) * 0.32;
-    let diff = mix(pbr_diff, styl_diff, stylize * 0.58) * shadow;
+    // Soft wrap-stylized ramp keeps shadows luminous & readable without harsh dark banding
+    let styl_diff = smoothstep(-0.06, 0.56, ndl_raw) * 0.65 + smoothstep(0.38, 0.92, ndl_raw) * 0.35;
+    let diff = mix(pbr_diff, styl_diff, stylize * 0.55) * shadow;
 
-    // Hemisphere Sky/Ground Ambient + Cool Cobalt Shadow Fill
+    // Hemisphere sky fill + warm ground bounce GI into shaded overhangs & valleys
     let hemi = n.y * 0.5 + 0.5;
-    let sky_amb = mix(pal.shadow_tint.rgb * 0.48, pal.sky_horizon.rgb * 0.36, hemi);
-    let bounce_sun = max(dot(n, -sun_dir), 0.0) * pal.sky_horizon.rgb * 0.10;
-    let ao = pow(clamp(in.ao, 0.14, 1.0), 1.35);
+    let sky_amb = mix(pal.shadow_tint.rgb * 0.46, pal.sky_horizon.rgb * 0.38, hemi);
+    let warm_bounce = max(dot(n, normalize(vec3<f32>(-sun_dir.x, -0.35, -sun_dir.z))), 0.0)
+        * pal.sun_color.rgb * 0.065 * mix(pal.sand.rgb, pal.grass.rgb, 0.5);
+    let ao = pow(clamp(in.ao, 0.18, 1.0), 1.22);
 
-    var lit = albedo * (pal.sun_color.rgb * diff * 0.92 + (sky_amb + bounce_sun) * ao);
+    var lit = albedo * (pal.sun_color.rgb * diff * 0.90 + (sky_amb + warm_bounce) * ao);
 
-    // Subtle specular sheen on wet stone/sand, snow sparkle, and stylized cliff rim-light
+    // Glossy wet shoreline specular & Fresnel sky sheen + alpine snow sparkle + hill rim light
     let half_v = normalize(sun_dir + view_dir);
     let ndh = max(dot(n, half_v), 0.0);
-    let fresnel = pow(1.0 - max(dot(n, view_dir), 0.0), 3.6);
+    let ndv = max(dot(n, view_dir), 0.0);
+    let fresnel = pow(1.0 - ndv, 4.0);
 
-    let wet_spec = pow(ndh, 52.0) * wet * 0.75 * shadow;
-    let snow_sparkle = pow(ndh, 36.0) * w_snow * (0.25 + 0.55 * smoothstep(0.62, 0.85, fine_grain)) * shadow;
-    let cliff_rim = fresnel * smoothstep(0.1, 0.7, ndl_raw + 0.35) * (0.14 + 0.16 * stylize) * ao;
-    lit += pal.sun_color.rgb * (wet_spec + snow_sparkle) + pal.sky_horizon.rgb * cliff_rim;
+    // Wet sand & river rocks glisten like liquid glass in sunlight!
+    let wet_spec = (pow(ndh, 110.0) * 1.45 + pow(ndh, 24.0) * 0.18) * wet_soaked * shadow;
+    let wet_refl = fresnel * wet_soaked * 0.48 * pal.sky_horizon.rgb * ao;
+    let snow_sparkle = pow(ndh, 48.0) * w_snow * (0.28 + 0.65 * smoothstep(0.60, 0.84, fine_grain)) * shadow;
+    let hill_rim = fresnel * smoothstep(0.05, 0.75, ndl_raw + 0.4) * (0.11 + 0.14 * stylize) * ao;
 
-    // Underwater caustics projected onto submerged terrain
+    lit += pal.sun_color.rgb * (wet_spec + snow_sparkle) + wet_refl + pal.sky_horizon.rgb * hill_rim;
+
+    // Shimmering underwater caustics on shallow submerged terrain & riverbeds
     if (pos.y < sea_level) {
         let sub_depth = sea_level - pos.y;
-        let c_fade = exp(-sub_depth * 0.14) * smoothstep(0.0, 0.4, sub_depth);
+        let c_fade = exp(-sub_depth * 0.13) * smoothstep(0.0, 0.35, sub_depth);
         let c_pat = caustics(pos.xz, time);
-        lit += pal.sun_color.rgb * pal.water_shallow.rgb * c_pat * c_fade * (0.55 + 0.45 * shadow) * max(n.y, 0.1);
+        lit += pal.sun_color.rgb * pal.water_shallow.rgb * c_pat * c_fade * (0.55 + 0.45 * shadow) * max(n.y, 0.15);
     }
 
-    // Atmospheric aerial perspective fog (keep hero terrain crisp, fade gently toward horizon)
+    // Layered Regional Atmospheric Aerial Perspective (gives vast scale & misty mountain depth!)
     let fog_density = frame.style_params.y;
-    let fog_dist = max(dist - 140.0, 0.0);
-    let height_fog = exp(-max(pos.y - sea_level, 0.0) * 0.022);
-    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * (0.65 + 0.65 * height_fog)), 0.0, 0.85);
-    let sun_scatter = pow(max(dot(-view_dir, sun_dir), 0.0), 6.0);
-    let fog_col = mix(pal.sky_horizon.rgb, pal.sun_color.rgb * 0.55, sun_scatter * 0.25);
+    let fog_dist = max(dist - 145.0, 0.0);
+    let height_fog = exp(-max(pos.y - sea_level, 0.0) * 0.020);
+    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * (0.62 + 0.68 * height_fog)), 0.0, 0.86);
+    let sun_scatter = pow(max(dot(-view_dir, sun_dir), 0.0), 5.0);
+    let fog_col = mix(pal.sky_horizon.rgb, pal.sun_color.rgb * 0.55, sun_scatter * 0.28);
     lit = mix(lit, fog_col, fog_f);
 
     // =========================================================================
-    // Crisp World-Space Studio Overlays (Region Selector, Sculpt Brush, Springs)
+    // 5. Crisp World-Space Studio Overlays (Region Selector, Sculpt Brush, Springs)
     // =========================================================================
-    // 1. Optional subtle voxel/chunk grid overlay
     if (frame.region_extra.w > 0.5) {
         let g16 = abs(fract(pos.xz / 16.0 + 0.5) - 0.5);
         let line = 1.0 - smoothstep(0.0, 0.018, min(g16.x, g16.y));
-        lit = mix(lit, vec3<f32>(0.95, 0.98, 1.0), line * 0.22);
+        lit = mix(lit, vec3<f32>(0.95, 0.98, 1.0), line * 0.20);
     }
 
-    // 2. Region Selection Overlay ("Select region & regenerate")
     if (frame.region_extra.x > 0.5) {
         let rx = max(frame.region_rect.z, 2.0);
         let rz = max(frame.region_rect.w, 2.0);
@@ -318,23 +405,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let feather = clamp(frame.region_extra.y, 0.05, 0.85);
         let inner = clamp(1.0 - feather, 0.0, 0.95);
 
-        // Soft translucent interior highlight
         if (d < 1.0) {
-            let fill_m = select(0.10, 0.16, d < inner);
+            let fill_m = select(0.09, 0.14, d < inner);
             lit = mix(lit, vec3<f32>(0.18, 0.88, 1.0), fill_m);
         }
-        // Crisp glowing outer boundary ring
-        let outer_ring = 1.0 - smoothstep(0.0, 0.032, abs(d - 1.0));
-        // Dashed inner feather boundary ring
+        let outer_ring = 1.0 - smoothstep(0.0, 0.028, abs(d - 1.0));
         let angle = atan2(nz, nx);
-        let dash = step(0.0, sin(angle * 20.0 + time * 2.2));
-        let inner_ring = (1.0 - smoothstep(0.0, 0.022, abs(d - inner))) * dash;
+        let dash = step(0.0, sin(angle * 22.0 + time * 2.2));
+        let inner_ring = (1.0 - smoothstep(0.0, 0.020, abs(d - inner))) * dash;
 
-        lit = mix(lit, vec3<f32>(0.25, 0.96, 1.0) * 1.4, outer_ring * 0.92);
+        lit = mix(lit, vec3<f32>(0.22, 0.96, 1.0) * 1.4, outer_ring * 0.92);
         lit = mix(lit, vec3<f32>(1.0, 0.82, 0.30) * 1.2, inner_ring * 0.72);
     }
 
-    // 3. Sculpt Brush / Hover Cursor Ring
     if (frame.cursor_ring.w > 0.1) {
         let d_cur = length(pos - frame.cursor_ring.xyz);
         let r_cur = frame.cursor_ring.w;
@@ -344,15 +427,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         lit = mix(lit, vec3<f32>(1.0, 0.98, 0.90) * 1.5, dot_c * 0.9);
     }
 
-    // 4. Water Spring Markers
     for (var s = 0; s < 8; s = s + 1) {
         let sp = frame.spring_markers[s];
         if (sp.w > 0.5) {
             let d_sp = length(pos.xz - sp.xz);
-            let pulse = 2.8 + sin(time * 4.0 + f32(s)) * 0.55;
+            let pulse = 3.2 + sin(time * 4.0 + f32(s)) * 0.6;
             let ring_sp = 1.0 - smoothstep(0.0, 0.45, abs(d_sp - pulse));
-            let core_sp = 1.0 - smoothstep(0.0, 1.2, d_sp);
-            lit = mix(lit, vec3<f32>(0.20, 0.92, 1.0) * 1.5, clamp(ring_sp * 0.8 + core_sp * 0.9, 0.0, 1.0));
+            let core_sp = 1.0 - smoothstep(0.0, 1.25, d_sp);
+            lit = mix(lit, vec3<f32>(0.20, 0.94, 1.0) * 1.5, clamp(ring_sp * 0.8 + core_sp * 0.9, 0.0, 1.0));
         }
     }
 

@@ -6,6 +6,7 @@ use crate::voxel::world::{Chunk, VoxelMat, VoxelWorld, CHUNK_SIZE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorldPreset {
+    ScenicRegion,
     AlpineFjord,
     Archipelago,
     CanyonHighlands,
@@ -14,7 +15,8 @@ pub enum WorldPreset {
 }
 
 impl WorldPreset {
-    pub const ALL: [WorldPreset; 5] = [
+    pub const ALL: [WorldPreset; 6] = [
+        Self::ScenicRegion,
         Self::AlpineFjord,
         Self::Archipelago,
         Self::CanyonHighlands,
@@ -24,6 +26,7 @@ impl WorldPreset {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::ScenicRegion => "Sweeping Coastal & Alpine Region",
             Self::AlpineFjord => "Alpine Fjord & Peaks",
             Self::Archipelago => "Stylized Archipelago",
             Self::CanyonHighlands => "Stratified Canyons",
@@ -48,14 +51,14 @@ pub struct WorldGenParams {
 impl Default for WorldGenParams {
     fn default() -> Self {
         Self {
-            preset: WorldPreset::AlpineFjord,
+            preset: WorldPreset::ScenicRegion,
             seed: 4219,
             mountain_height: 1.0,
-            roughness: 0.55,
-            terrace_strength: 0.25,
-            overhang_strength: 0.35,
-            sea_level_ratio: 0.27,
-            snow_line_ratio: 0.66,
+            roughness: 0.48,
+            terrace_strength: 0.14,
+            overhang_strength: 0.28,
+            sea_level_ratio: 0.24,
+            snow_line_ratio: 0.67,
         }
     }
 }
@@ -72,7 +75,6 @@ pub struct RegionSelection {
     pub center: Vec3,
     pub radius_x: f32,
     pub radius_z: f32,
-    /// Smooth falloff feather fraction (0.05..0.65)
     pub feather: f32,
     pub shape: RegionShape,
 }
@@ -81,17 +83,16 @@ impl Default for RegionSelection {
     fn default() -> Self {
         Self {
             active: false,
-            center: Vec3::new(128.0, 32.0, 128.0),
-            radius_x: 42.0,
-            radius_z: 42.0,
-            feather: 0.32,
+            center: Vec3::new(192.0, 28.0, 192.0),
+            radius_x: 56.0,
+            radius_z: 56.0,
+            feather: 0.35,
             shape: RegionShape::Circle,
         }
     }
 }
 
 impl RegionSelection {
-    /// Returns smooth falloff weight in [0.0, 1.0] for world (x, z).
     #[inline]
     pub fn mask_at(&self, x: f32, z: f32) -> f32 {
         let rx = self.radius_x.max(2.0);
@@ -110,12 +111,12 @@ impl RegionSelection {
             1.0
         } else {
             let t = ((1.0 - d) / (1.0 - inner)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
+            t * t * t * (t * (t * 6.0 - 15.0) + 10.0) // quintic smootherstep for buttery blends!
         }
     }
 
     pub fn aabb_voxels(&self, world: &VoxelWorld) -> (IVec3, IVec3) {
-        let pad = 4;
+        let pad = 6;
         let min_x = ((self.center.x - self.radius_x).floor() as i32 - pad).max(0);
         let max_x = ((self.center.x + self.radius_x).ceil() as i32 + pad)
             .min(world.size_x as i32 - 1);
@@ -208,8 +209,8 @@ impl Default for RegionStampParams {
             stamp: RegionStamp::AlpineMountain,
             seed: 1337,
             strength: 1.0,
-            roughness: 0.55,
-            overhang: 0.35,
+            roughness: 0.48,
+            overhang: 0.25,
             blend_mode: BlendMode::BlendReplace,
         }
     }
@@ -237,7 +238,7 @@ impl SculptBrush {
 }
 
 // ============================================================================
-// Fast Deterministic Value-Gradient Noise (2D & 3D)
+// Fast Smooth Deterministic Noise (2D & 3D) with Soft Ridges (No Needle Spikes!)
 // ============================================================================
 
 #[inline]
@@ -314,18 +315,18 @@ pub fn fbm2(x: f32, z: f32, seed: u32, octaves: u32, gain: f32) -> f32 {
     let mut freq = 1.0;
     let mut norm = 0.0;
     for o in 0..octaves {
-        // Rotate each octave slightly to eliminate axis-aligned grid artifacts
         let rx = x * freq * 0.8 - z * freq * 0.6;
         let rz = x * freq * 0.6 + z * freq * 0.8;
         sum += noise2(rx, rz, seed.wrapping_add(o * 97)) * amp;
         norm += amp;
         amp *= gain;
-        freq *= 2.03;
+        freq *= 2.02;
     }
     sum / norm.max(1e-5)
 }
 
-pub fn ridged2(x: f32, z: f32, seed: u32, octaves: u32, gain: f32) -> f32 {
+/// Smooth soft-ridged noise (uses sqrt(n^2 + eps) instead of sharp |n| to avoid jagged needle spikes!)
+pub fn soft_ridged2(x: f32, z: f32, seed: u32, octaves: u32, gain: f32) -> f32 {
     let mut sum = 0.0;
     let mut amp = 0.5;
     let mut freq = 1.0;
@@ -334,13 +335,15 @@ pub fn ridged2(x: f32, z: f32, seed: u32, octaves: u32, gain: f32) -> f32 {
     for o in 0..octaves {
         let rx = x * freq * 0.866 - z * freq * 0.5;
         let rz = x * freq * 0.5 + z * freq * 0.866;
-        let n = 1.0 - noise2(rx, rz, seed.wrapping_add(o * 131)).abs();
+        let raw = noise2(rx, rz, seed.wrapping_add(o * 131));
+        let soft_abs = (raw * raw + 0.035).sqrt();
+        let n = (1.0 - soft_abs).clamp(0.0, 1.0);
         let ridge = (n * n * weight).clamp(0.0, 1.0);
-        weight = (ridge * 1.85).clamp(0.2, 1.0);
+        weight = (ridge * 1.45 + 0.22).clamp(0.22, 1.0);
         sum += ridge * amp;
         norm += amp;
         amp *= gain;
-        freq *= 2.07;
+        freq *= 2.04;
     }
     sum / norm.max(1e-5)
 }
@@ -359,21 +362,17 @@ pub fn fbm3(x: f32, y: f32, z: f32, seed: u32, octaves: u32) -> f32 {
     sum / norm.max(1e-5)
 }
 
+/// Smooth natural rock-bench terracing with soft beveled transitions
 #[inline]
-fn terrace(h: f32, step_height: f32, strength: f32) -> f32 {
+fn smooth_terrace(h: f32, step_height: f32, strength: f32) -> f32 {
     if strength <= 0.001 {
         return h;
     }
     let scaled = h / step_height;
     let base = scaled.floor();
     let frac = scaled - base;
-    // Sharp cliff riser + gently sloped bench
-    let smooth_step = if frac < 0.72 {
-        (frac / 0.72).powf(0.45) * 0.18
-    } else {
-        0.18 + ((frac - 0.72) / 0.28).powf(1.6) * 0.82
-    };
-    let terraced = (base + smooth_step) * step_height;
+    let bevel = frac - (std::f32::consts::TAU * frac).sin() / std::f32::consts::TAU;
+    let terraced = (base + bevel) * step_height;
     h + (terraced - h) * strength
 }
 
@@ -383,12 +382,36 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Gentle 3-tap separable polish [1, 6, 1]/8 — removes micro-jaggies while preserving crisp alpine ridges!
+fn polish_heightfield(h: &mut [f32], sx: usize, sz: usize, passes: usize) {
+    let mut tmp = vec![0.0f32; sx * sz];
+    for _ in 0..passes {
+        tmp.par_chunks_mut(sx).enumerate().for_each(|(z, row)| {
+            let base = z * sx;
+            for x in 0..sx {
+                let xm1 = x.saturating_sub(1);
+                let xp1 = (x + 1).min(sx - 1);
+                row[x] = (h[base + xm1] + 6.0 * h[base + x] + h[base + xp1]) * 0.125;
+            }
+        });
+        h.par_chunks_mut(sx).enumerate().for_each(|(z, row)| {
+            let zm1 = z.saturating_sub(1) * sx;
+            let z0 = z * sx;
+            let zp1 = (z + 1).min(sz - 1) * sx;
+            for x in 0..sx {
+                row[x] = (tmp[zm1 + x] + 6.0 * tmp[z0 + x] + tmp[zp1 + x]) * 0.125;
+            }
+        });
+    }
+}
+
 // ============================================================================
 // Full World Generation
 // ============================================================================
 
 pub fn generate_world(world: &mut VoxelWorld, params: &WorldGenParams) {
     world.sea_level = (world.size_y as f32) * params.sea_level_ratio.clamp(0.08, 0.55);
+    world.snow_line = (world.size_y as f32) * params.snow_line_ratio.clamp(0.35, 0.99);
     world.undo_stack.clear();
     world.redo_stack.clear();
 
@@ -396,117 +419,191 @@ pub fn generate_world(world: &mut VoxelWorld, params: &WorldGenParams) {
     let sy = world.size_y;
     let sz = world.size_z;
     let sea = world.sea_level;
-    let snow_line = (sy as f32) * params.snow_line_ratio;
     let area = sx * sz;
 
-    // 1. Precompute 2D macro heightfield + rock hardness in parallel
     let mut height_map = vec![0.0f32; area];
     let mut hardness_map = vec![0.5f32; area];
     let mut biome_basalt = vec![0.0f32; area];
+    let mut extra_water_surface = vec![0.0f32; area]; // perched highland lakes / river channels
 
     height_map
         .par_iter_mut()
         .zip(hardness_map.par_iter_mut())
         .zip(biome_basalt.par_iter_mut())
+        .zip(extra_water_surface.par_iter_mut())
         .enumerate()
-        .for_each(|(i, ((h_out, hard_out), basalt_out))| {
+        .for_each(|(i, (((h_out, hard_out), basalt_out), lake_surf_out))| {
             let x = (i % sx) as f32;
             let z = (i / sx) as f32;
             let nx = (x / sx as f32) * 2.0 - 1.0; // -1..1
             let nz = (z / sz as f32) * 2.0 - 1.0;
             let radial = (nx * nx + nz * nz).sqrt();
 
-            // Domain warp for organic geology
-            let wx = fbm2(nx * 2.2, nz * 2.2, params.seed.wrapping_add(11), 3, 0.5) * 0.28;
-            let wz = fbm2(nx * 2.2 + 5.7, nz * 2.2 - 3.1, params.seed.wrapping_add(29), 3, 0.5) * 0.28;
+            // Broad organic domain warp
+            let wx = fbm2(nx * 1.65, nz * 1.65, params.seed.wrapping_add(11), 3, 0.5) * 0.24;
+            let wz = fbm2(nx * 1.65 + 5.7, nz * 1.65 - 3.1, params.seed.wrapping_add(29), 3, 0.5) * 0.24;
             let px = nx + wx;
             let pz = nz + wz;
 
             let max_h = (sy as f32) * 0.88;
-            let m_scale = params.mountain_height.clamp(0.3, 1.8);
-            let rough = params.roughness.clamp(0.15, 0.9);
+            let m_scale = params.mountain_height.clamp(0.35, 1.7);
+            let rough = params.roughness.clamp(0.15, 0.85);
 
-            let (mut h, basalt) = match params.preset {
+            let (mut h, basalt, lake_surf) = match params.preset {
+                WorldPreset::ScenicRegion => {
+                    // Grand sweeping continental coastal & alpine region:
+                    // - Northern & Northwestern Cordillera: majestic snow-capped alpine range & dramatic glacial ridges
+                    // - Central Valley & Rolling Foothills: lush emerald meadows, rocky escarpments & a sea-level fjord inlet
+                    // - Southeastern Coastal Bay: wide golden beaches, dramatic headlands, natural sea-stacks & turquoise shallows!
+                    let continent = smoothstep(0.84, -0.52, nz + nx * 0.16 + wx * 0.55);
+
+                    // Grand Alpine Mountain Cordillera sweeping from NW (-0.8, -0.7) across N to NE (+0.75, -0.55)
+                    let alpine_zone = smoothstep(0.18, -0.72, nz + wx * 0.35);
+                    let ridge_macro = soft_ridged2(px * 1.75, pz * 1.75, params.seed, 5, 0.52);
+                    let ridge_detail = soft_ridged2(px * 3.6, pz * 3.6, params.seed + 19, 4, 0.48);
+                    let foothills_noise = fbm2(px * 2.2, pz * 2.2, params.seed + 71, 4, 0.50);
+                    let micro = fbm2(px * 6.0, pz * 6.0, params.seed + 143, 3, 0.46);
+
+                    // Signature sweeping massif peaks framing the horizon
+                    let peak_nw = (1.0 - (((nx + 0.48) / 0.58).powi(2) + ((nz + 0.52) / 0.48).powi(2)).sqrt())
+                        .clamp(0.0, 1.0)
+                        .powf(1.45);
+                    let peak_n = (1.0 - (((nx - 0.05) / 0.52).powi(2) + ((nz + 0.62) / 0.44).powi(2)).sqrt())
+                        .clamp(0.0, 1.0)
+                        .powf(1.4);
+                    let peak_ne = (1.0 - (((nx - 0.58) / 0.50).powi(2) + ((nz + 0.38) / 0.48).powi(2)).sqrt())
+                        .clamp(0.0, 1.0)
+                        .powf(1.5);
+
+                    // Sweeping coastal bay & natural winding fjord lagoon opening cleanly to the south/southeast (+Z)
+                    let bay_dx = (nx - 0.12) / 0.82;
+                    let bay_dz = (nz - 0.72) / 0.50;
+                    let bay_dist = (bay_dx * bay_dx + bay_dz * bay_dz).sqrt();
+                    let bay_carve = 1.0 - smoothstep(0.24, 0.94, bay_dist + wx * 0.42);
+
+                    // Organic sea-level fjord inlet winding inland into the lush central valley (no floating water wall!)
+                    let inlet_x = -0.14 + (nz + 0.10) * 0.36 + (nz * 3.2).sin() * 0.11 + wx * 0.15;
+                    let dist_inlet = (nx - inlet_x).abs();
+                    let inlet_len = smoothstep(-0.34, -0.05, nz) * (1.0 - smoothstep(0.42, 0.75, nz));
+                    let valley_trough = (1.0 - smoothstep(0.03, 0.24, dist_inlet)) * smoothstep(-0.55, -0.05, nz);
+                    let inlet_channel = (1.0 - smoothstep(0.015, 0.11, dist_inlet)) * inlet_len;
+
+                    // Dramatic western & eastern rocky headlands framing the bay
+                    let west_headland = (1.0 - (((nx + 0.68) / 0.42).powi(2) + ((nz - 0.32) / 0.44).powi(2)).sqrt())
+                        .clamp(0.0, 1.0)
+                        .powf(1.45);
+                    let east_headland = (1.0 - (((nx - 0.72) / 0.38).powi(2) + ((nz - 0.22) / 0.42).powi(2)).sqrt())
+                        .clamp(0.0, 1.0)
+                        .powf(1.50);
+
+                    // Picturesque offshore sea-stack islets in the sunlit bay
+                    let islet1 = (1.0 - (((nx - 0.28) / 0.14).powi(2) + ((nz - 0.68) / 0.13).powi(2)).sqrt())
+                        .clamp(0.0, 1.0)
+                        .powf(1.35);
+                    let islet2 = (1.0 - (((nx + 0.32) / 0.11).powi(2) + ((nz - 0.74) / 0.11).powi(2)).sqrt())
+                        .clamp(0.0, 1.0)
+                        .powf(1.45);
+
+                    let base_land = sea - 10.5 + continent * 22.0;
+                    let foothills = (foothills_noise * 0.5 + 0.5) * 16.0 * continent;
+                    let range_lift = (alpine_zone * 22.0 + peak_nw * 34.0 + peak_n * 38.0 + peak_ne * 28.0)
+                        * (0.34 + ridge_macro * 0.72 + ridge_detail * 0.22 * rough)
+                        * m_scale;
+                    let headlands = (west_headland * 26.0 + east_headland * 23.0) * (0.55 + 0.48 * ridge_detail);
+                    let islets = (islet1 * 21.0 + islet2 * 16.0) * (0.62 + 0.42 * ridge_detail);
+
+                    let mut raw = base_land + foothills + range_lift + headlands + islets + micro * (3.5 * rough);
+                    raw -= bay_carve * 25.0;
+                    raw -= valley_trough * 13.0 + inlet_channel * 16.5;
+
+                    // Gently descend at the outer coastal rim so sea blends into the horizon cleanly
+                    let south_ocean = smoothstep(0.82, 1.02, nz) * 18.0;
+                    let side_coast = smoothstep(0.88, 1.06, nx.abs()) * 14.0 * smoothstep(-0.15, 0.55, nz);
+                    raw -= south_ocean + side_coast;
+
+                    (raw, 0.0, 0.0)
+                }
                 WorldPreset::AlpineFjord => {
-                    // Horseshoe alpine range wrapping a deep fjord opening toward +Z/+X
-                    let ridge = ridged2(px * 2.1, pz * 2.1, params.seed, 5, 0.52);
-                    let detail = fbm2(px * 5.0, pz * 5.0, params.seed + 77, 4, 0.5);
-                    let edge_falloff = 1.0 - smoothstep(0.65, 1.18, radial);
+                    let ridge = soft_ridged2(px * 1.9, pz * 1.9, params.seed, 5, 0.48);
+                    let detail = fbm2(px * 4.2, pz * 4.2, params.seed + 77, 4, 0.46);
+                    let edge_falloff = 1.0 - smoothstep(0.66, 1.15, radial);
 
-                    // Winding fjord channel running from center-back toward +Z/+X coast
-                    let fjord_center_x = (nz * 2.3).sin() * 0.24 + 0.08;
+                    let fjord_center_x = (nz * 2.1).sin() * 0.22 + 0.06;
                     let fjord_dist = (nx - fjord_center_x).abs();
-                    let fjord_opening = smoothstep(-0.35, 0.65, nz);
-                    let fjord_carve = (1.0 - smoothstep(0.06, 0.34, fjord_dist)) * fjord_opening;
+                    let fjord_opening = smoothstep(-0.32, 0.62, nz);
+                    let fjord_carve = (1.0 - smoothstep(0.07, 0.36, fjord_dist)) * fjord_opening;
 
-                    // Twin dramatic peaks in the back half (-Z)
-                    let peak1 = (1.0 - ((nx + 0.34).powi(2) + (nz + 0.34).powi(2)).sqrt() / 0.58)
+                    let peak1 = (1.0 - ((nx + 0.32).powi(2) + (nz + 0.32).powi(2)).sqrt() / 0.62)
+                        .clamp(0.0, 1.0)
+                        .powf(1.5);
+                    let peak2 = (1.0 - ((nx - 0.36).powi(2) + (nz + 0.22).powi(2)).sqrt() / 0.56)
                         .clamp(0.0, 1.0)
                         .powf(1.6);
-                    let peak2 = (1.0 - ((nx - 0.38).powi(2) + (nz + 0.22).powi(2)).sqrt() / 0.50)
-                        .clamp(0.0, 1.0)
-                        .powf(1.7);
 
-                    let base = sea - 8.0 + edge_falloff * 24.0;
-                    let mountains = (ridge * 38.0 + (peak1 * 34.0 + peak2 * 28.0) * (0.45 + ridge * 0.75)) * m_scale;
-                    let raw = base + mountains * edge_falloff + detail * (6.0 * rough) - fjord_carve * 26.0;
-                    (raw, 0.0)
+                    let base = sea - 9.0 + edge_falloff * 24.0;
+                    let mountains = (ridge * 40.0 + (peak1 * 34.0 + peak2 * 28.0) * (0.5 + ridge * 0.65)) * m_scale;
+                    let raw = base + mountains * edge_falloff + detail * (4.5 * rough) - fjord_carve * 26.0;
+                    (raw, 0.0, 0.0)
                 }
                 WorldPreset::Archipelago => {
-                    let cont = fbm2(px * 2.4, pz * 2.4, params.seed, 4, 0.52);
-                    let spires = ridged2(px * 3.4, pz * 3.4, params.seed + 53, 4, 0.55);
-                    let edge = 1.0 - smoothstep(0.62, 1.05, radial);
-                    let islands = ((cont * 0.5 + 0.5) * edge).powf(1.25);
-                    let h = sea - 11.0 + islands * 32.0 + (islands * spires * 44.0 * m_scale);
-                    (h, 0.0)
+                    let cont = fbm2(px * 2.0, pz * 2.0, params.seed, 4, 0.50);
+                    let spires = soft_ridged2(px * 2.8, pz * 2.8, params.seed + 53, 5, 0.52);
+                    let edge = 1.0 - smoothstep(0.66, 1.06, radial);
+                    let islands = ((cont * 0.5 + 0.5) * edge).powf(1.18);
+                    let h = sea - 11.0 + islands * 32.0 + (islands * spires * 56.0 * m_scale);
+                    (h, 0.0, 0.0)
                 }
                 WorldPreset::CanyonHighlands => {
-                    let plateau = fbm2(px * 1.9, pz * 1.9, params.seed, 4, 0.48) * 0.5 + 0.5;
-                    let ridge = ridged2(px * 3.0, pz * 3.0, params.seed + 17, 4, 0.5);
-                    // Deep meandering river canyon
-                    let river_z = (nx * 3.2).sin() * 0.28 + (nx * 6.5).cos() * 0.07;
+                    let plateau = fbm2(px * 1.7, pz * 1.7, params.seed, 4, 0.46) * 0.5 + 0.5;
+                    let ridge = soft_ridged2(px * 2.6, pz * 2.6, params.seed + 17, 4, 0.46);
+                    let river_z = (nx * 2.8).sin() * 0.28 + (nx * 5.6).cos() * 0.07;
                     let dist_river = (nz - river_z).abs();
                     let canyon_cut = 1.0 - smoothstep(0.04, 0.24, dist_river);
-                    let side_canyon_x = (nz * 3.5).cos() * 0.2;
-                    let side_cut = (1.0 - smoothstep(0.03, 0.14, (nx - side_canyon_x).abs()))
-                        * smoothstep(-0.1, 0.4, nz);
+                    let side_canyon_x = (nz * 3.0).cos() * 0.22;
+                    let side_cut = (1.0 - smoothstep(0.03, 0.15, (nx - side_canyon_x).abs()))
+                        * smoothstep(-0.15, 0.45, nz);
                     let cut = canyon_cut.max(side_cut * 0.85);
-                    let raw = sea + 16.0 + (plateau * 26.0 + ridge * 22.0) * m_scale - cut * 34.0;
-                    let h = terrace(raw, 7.5, (params.terrace_strength + 0.45).min(0.85));
-                    (h, 0.0)
+                    let raw = sea + 18.0 + (plateau * 28.0 + ridge * 22.0) * m_scale - cut * 36.0;
+                    let h = smooth_terrace(raw, 8.5, (params.terrace_strength + 0.52).min(0.82));
+                    (h, 0.0, 0.0)
                 }
                 WorldPreset::VolcanicCaldera => {
-                    let ridge = ridged2(px * 2.8, pz * 2.8, params.seed, 5, 0.55);
+                    let ridge = soft_ridged2(px * 2.5, pz * 2.5, params.seed, 5, 0.50);
                     let edge = 1.0 - smoothstep(0.68, 1.08, radial);
-                    let cone = (1.0 - (radial / 0.62).clamp(0.0, 1.0)).powf(1.25);
-                    let crater = (1.0 - smoothstep(0.06, 0.21, radial)) * 32.0;
-                    let h = sea - 8.0 + edge * 18.0 + (cone * 56.0 + ridge * 22.0 * edge) * m_scale - crater;
-                    let b = smoothstep(0.45, 0.15, radial);
-                    (h, b)
+                    let cone = (1.0 - (radial / 0.64).clamp(0.0, 1.0)).powf(1.25);
+                    let crater = (1.0 - smoothstep(0.08, 0.24, radial)) * 34.0;
+                    let h = sea - 9.0 + edge * 18.0 + (cone * 58.0 + ridge * 22.0 * edge) * m_scale - crater;
+                    let b = smoothstep(0.48, 0.16, radial);
+                    let crater_lake = if radial < 0.20 { sea + 14.0 } else { 0.0 };
+                    (h, b, crater_lake)
                 }
                 WorldPreset::FlatCanvas => {
-                    let gentle = fbm2(nx * 2.2, nz * 2.2, params.seed, 3, 0.45) * 4.5;
-                    let coast = smoothstep(0.75, 1.08, radial) * 16.0;
-                    (sea + 8.5 + gentle - coast, 0.0)
+                    let gentle = fbm2(nx * 1.9, nz * 1.9, params.seed, 3, 0.45) * 5.0;
+                    let south_coast = smoothstep(0.55, 1.0, nz) * 18.0;
+                    (sea + 10.0 + gentle - south_coast, 0.0, 0.0)
                 }
             };
 
             if params.preset != WorldPreset::CanyonHighlands {
-                h = terrace(h, 9.0, params.terrace_strength);
+                h = smooth_terrace(h, 11.0, params.terrace_strength);
             }
 
             *h_out = h.clamp(3.0, max_h);
-            *hard_out = (0.3 + 0.5 * (fbm2(nx * 4.0, nz * 4.0, params.seed + 303, 3, 0.5) * 0.5 + 0.5))
+            *hard_out = (0.30 + 0.52 * (fbm2(nx * 3.5, nz * 3.5, params.seed + 303, 3, 0.5) * 0.5 + 0.5))
                 .clamp(0.15, 0.95);
             *basalt_out = basalt;
+            *lake_surf_out = lake_surf;
         });
+
+    // 1 light 3-tap polish pass smooths micro-jaggies while preserving crisp alpine silhouettes!
+    polish_heightfield(&mut height_map, sx, sz, 1);
 
     world.rock_hardness.copy_from_slice(&hardness_map);
     world.water_depth.fill(0.0);
     world.wetness.fill(0.0);
     world.flow_wear.fill(0.0);
 
-    // 2. Populate 3D Voxel Chunks in parallel (including 3D cliff overhangs, strata ledges, & natural arch!)
+    // 2. Populate 3D Voxel Chunks in parallel (with smooth overhangs & natural coastal sea arch!)
     let chunks_x = world.chunks_x;
     let chunks_z = world.chunks_z;
     let overhang = params.overhang_strength;
@@ -532,7 +629,6 @@ pub fn generate_world(world: &mut VoxelWorld, params: &WorldGenParams) {
                 let h = height_map[i2];
                 let basalt_w = biome_basalt[i2];
 
-                // Approximate local slope from heightmap neighbors
                 let hx0 = height_map[gx.saturating_sub(1) + gz * sx];
                 let hx1 = height_map[(gx + 1).min(sx - 1) + gz * sx];
                 let hz0 = height_map[gx + gz.saturating_sub(1) * sx];
@@ -544,49 +640,47 @@ pub fn generate_world(world: &mut VoxelWorld, params: &WorldGenParams) {
                     let y = gy as f32;
                     let lidx = Chunk::idx(lx, ly, lz);
 
-                    // Base heightfield SDF: y - h (negative below surface, positive above)
                     let mut sdf = y - h;
 
-                    // Add true 3D voxel overhangs & strata sculpting on steeper cliffs
-                    if overhang > 0.01 && (y - h).abs() < 12.0 && slope > 0.55 {
+                    // Gentle sculptural 3D cliff overhangs only on steep tall rock faces
+                    if overhang > 0.01 && (y - h).abs() < 11.0 && slope > 0.72 {
                         let n3 = fbm3(
-                            gx as f32 * 0.055,
-                            y * 0.09,
-                            gz as f32 * 0.055,
+                            gx as f32 * 0.042,
+                            y * 0.072,
+                            gz as f32 * 0.042,
                             seed.wrapping_add(509),
                             3,
                         );
-                        let strata = (y * 0.35).sin() * 0.35;
-                        let cliff_factor = ((slope - 0.55) * 0.85).clamp(0.0, 1.0);
-                        sdf += (n3 * 4.2 + strata * 1.4) * overhang * cliff_factor;
+                        let cliff_factor = smoothstep(0.72, 1.55, slope);
+                        sdf += n3 * 3.4 * overhang * cliff_factor;
                     }
 
-                    // For AlpineFjord, sculpt a signature natural coastal stone arch near the fjord mouth!
+                    // Natural organic rock arch carved directly into a coastal headland (only for AlpineFjord)
                     if preset == WorldPreset::AlpineFjord {
-                        let arch_cx = sx as f32 * 0.60;
-                        let arch_cz = sz as f32 * 0.68;
+                        let (arch_cx, arch_cz, span, thick, arch_h) =
+                            (sx as f32 * 0.60, sz as f32 * 0.68, 15.0, 6.5, 12.0);
                         let arch_cy = sea + 5.5;
-                        let dx = (gx as f32 - arch_cx) / 14.0;
-                        let dz = (gz as f32 - arch_cz) / 8.0;
-                        let dy = (y - arch_cy) / 11.0;
-                        // Torus/arch bridge SDF
-                        let bridge_outer = ((dx * dx + dy * dy).sqrt() - 0.88).abs() - 0.34;
-                        let bridge_slab = dz.abs() - 0.65;
-                        let bridge_sdf = bridge_outer.max(bridge_slab) * 9.0;
-                        if y > sea - 6.0 && dy > -0.35 {
-                            sdf = sdf.min(bridge_sdf);
-                        }
-                        // Carve clean tunnel under arch
-                        let hole = ((gx as f32 - arch_cx).powi(2) / (9.0 * 9.0)
-                            + (y - (sea + 2.0)).powi(2) / (7.5 * 7.5))
-                        .sqrt()
-                            - 1.0;
-                        if (gz as f32 - arch_cz).abs() < 10.0 && hole < 0.0 {
-                            sdf = sdf.max(-hole * 7.0);
+                        let dx = (gx as f32 - arch_cx) / span;
+                        let dz = (gz as f32 - arch_cz) / thick;
+                        let dy = (y - arch_cy) / arch_h;
+                        if dx.abs() < 1.5 && dz.abs() < 1.8 && dy > -0.6 && dy < 1.5 {
+                            let n3 = fbm3(gx as f32 * 0.06, y * 0.06, gz as f32 * 0.06, seed + 901, 2) * 1.6;
+                            let bridge_outer = ((dx * dx + dy * dy).sqrt() - 0.88).abs() - 0.30;
+                            let bridge_slab = dz.abs() - 0.65;
+                            let bridge_sdf = bridge_outer.max(bridge_slab) * 9.0 + n3;
+                            if y > sea - 6.0 && dy > -0.35 {
+                                sdf = smooth_min(sdf, bridge_sdf, 3.5);
+                            }
+                            let hole = ((gx as f32 - arch_cx).powi(2) / ((span * 0.62).powi(2))
+                                + (y - (sea + 2.5)).powi(2) / ((arch_h * 0.66).powi(2)))
+                            .sqrt()
+                                - 1.0;
+                            if (gz as f32 - arch_cz).abs() < thick * 1.4 && hole < 0.0 {
+                                sdf = sdf.max(-hole * 7.0);
+                            }
                         }
                     }
 
-                    // Keep bottom floor solid and top ceiling air
                     if gy <= 1 {
                         sdf = -4.0;
                     } else if gy >= sy - 2 {
@@ -595,7 +689,12 @@ pub fn generate_world(world: &mut VoxelWorld, params: &WorldGenParams) {
 
                     chunk.sdf[lidx] = sdf.clamp(-8.0, 8.0);
                     chunk.sediment[lidx] = 0.0;
-                    chunk.mat[lidx] = choose_material(y, h, slope, sea, snow_line, basalt_w, gx, gz, seed) as u8;
+                    // Use Auto (0) for natural silky per-pixel biome shading; explicit Basalt for volcanic slopes!
+                    chunk.mat[lidx] = if basalt_w > 0.42 && y > sea + 1.0 {
+                        VoxelMat::Basalt as u8
+                    } else {
+                        VoxelMat::Auto as u8
+                    };
                 }
             }
         }
@@ -603,73 +702,26 @@ pub fn generate_world(world: &mut VoxelWorld, params: &WorldGenParams) {
     });
 
     world.recompute_surface_heights();
-    // Initialize static water depth below sea level
     for i in 0..area {
-        let wd = (world.sea_level - world.surface_height[i]).max(0.0);
+        let h = world.surface_height[i];
+        let ocean_d = (world.sea_level - h).max(0.0);
+        let lake_d = if extra_water_surface[i] > h {
+            (extra_water_surface[i] - h).max(0.0)
+        } else {
+            0.0
+        };
+        let wd = ocean_d.max(lake_d);
         world.water_depth[i] = wd;
+        if wd > 0.02 {
+            world.wetness[i] = 1.0;
+        }
     }
 }
 
 #[inline]
-fn choose_material(
-    y: f32,
-    surface_h: f32,
-    slope: f32,
-    sea: f32,
-    snow_line: f32,
-    basalt_w: f32,
-    gx: usize,
-    gz: usize,
-    seed: u32,
-) -> VoxelMat {
-    let jitter = noise2(gx as f32 * 0.06, gz as f32 * 0.06, seed.wrapping_add(811)) * 3.5;
-
-    if basalt_w > 0.45 && y > sea + 1.0 {
-        if y > snow_line + 8.0 + jitter && slope < 1.1 {
-            return VoxelMat::Snow;
-        }
-        return VoxelMat::Basalt;
-    }
-
-    // Steep slopes become exposed stratified cliff rock
-    if slope > 1.25 {
-        return VoxelMat::Rock;
-    }
-
-    // Underwater & beach shoreline
-    if y < sea + 2.0 + jitter * 0.35 {
-        return if slope > 0.85 {
-            VoxelMat::Moss
-        } else {
-            VoxelMat::Sand
-        };
-    }
-
-    // High alpine snow
-    if y > snow_line + jitter {
-        return if slope > 0.95 {
-            VoxelMat::Rock
-        } else {
-            VoxelMat::Snow
-        };
-    }
-
-    // Sub-alpine rock & scree transition
-    if y > snow_line - 9.0 + jitter && slope > 0.72 {
-        return VoxelMat::Rock;
-    }
-
-    // Lush moss near damp lowlands or steeper shady banks
-    if y < sea + 6.5 && slope > 0.62 {
-        return VoxelMat::Moss;
-    }
-
-    // Slight buried dirt below top surface
-    if surface_h - y > 2.5 {
-        return VoxelMat::Rock;
-    }
-
-    VoxelMat::Grass
+fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
 }
 
 // ============================================================================
@@ -680,7 +732,7 @@ pub fn apply_region_stamp(
     world: &mut VoxelWorld,
     region: &RegionSelection,
     params: &RegionStampParams,
-    snow_line_ratio: f32,
+    _snow_line_ratio: f32,
 ) {
     if !region.active {
         return;
@@ -695,9 +747,7 @@ pub fn apply_region_stamp(
     let max_z = max_v.z as usize;
     let sy = world.size_y;
     let sea = world.sea_level;
-    let snow_line = (sy as f32) * snow_line_ratio;
 
-    // Special case: SmoothTerrain operates on existing SDF in 3D
     if params.stamp == RegionStamp::SmoothTerrain {
         smooth_region_sdf(world, region, min_x, max_x, min_z, max_z, params.strength);
         world.mark_region_dirty(min_v, max_v);
@@ -705,13 +755,11 @@ pub fn apply_region_stamp(
         return;
     }
 
-    // Sample reference center height
     let cx_i = (region.center.x.round() as usize).clamp(0, world.size_x - 1);
     let cz_i = (region.center.z.round() as usize).clamp(0, world.size_z - 1);
     let center_h = world.surface_height[world.idx_2d(cx_i, cz_i)].max(sea + 2.0);
     let avg_r = 0.5 * (region.radius_x + region.radius_z);
 
-    // Pre-snapshot existing surface height inside the box
     let bw = max_x - min_x + 1;
     let bd = max_z - min_z + 1;
     let mut old_h = vec![0.0f32; bw * bd];
@@ -726,11 +774,11 @@ pub fn apply_region_stamp(
     let rough = params.roughness.clamp(0.1, 1.0);
     let overhang = params.overhang.clamp(0.0, 1.0);
 
-    // Special case: 3D Stone Arch / Cave directly modifies 3D SDF!
+    // Special case: 3D Stone Arch / Cave directly modifies 3D SDF
     if params.stamp == RegionStamp::StoneArchCave {
         let arch_len = avg_r * 0.72;
-        let arch_thick = (avg_r * 0.24).clamp(4.0, 11.0);
-        let arch_h = (avg_r * 0.52 * strength).clamp(10.0, (sy as f32) * 0.55);
+        let arch_thick = (avg_r * 0.24).clamp(4.5, 13.0);
+        let arch_h = (avg_r * 0.52 * strength).clamp(11.0, (sy as f32) * 0.55);
         let base_y = center_h.max(sea - 2.0);
         let angle = (seed as f32 * 0.73) % std::f32::consts::TAU;
         let cos_a = angle.cos();
@@ -744,18 +792,16 @@ pub fn apply_region_stamp(
                 }
                 let dx = x as f32 - region.center.x;
                 let dz = z as f32 - region.center.z;
-                // Rotate into arch local frame (u along span, v across thickness)
                 let u = dx * cos_a - dz * sin_a;
                 let v = dx * sin_a + dz * cos_a;
 
                 for y in 2..(sy - 2) {
                     let yf = y as f32;
                     let cur = world.get_sdf(x as i32, y as i32, z as i32);
-                    let n3 = fbm3(x as f32 * 0.08, yf * 0.08, z as f32 * 0.08, seed, 3) * 2.5 * rough;
+                    let n3 = fbm3(x as f32 * 0.065, yf * 0.065, z as f32 * 0.065, seed, 3) * 2.2 * rough;
 
                     let new_sdf = match params.blend_mode {
                         BlendMode::CarveLower => {
-                            // Carve a sweeping 3D cavern tunnel straight through the region
                             let tunnel_r = (arch_thick * 1.15 * strength).clamp(4.0, 18.0);
                             let dy = yf - (base_y - 2.0);
                             let d_cyl = (v * v + dy * dy).sqrt() - tunnel_r + n3;
@@ -764,18 +810,15 @@ pub fn apply_region_stamp(
                             cur.max(-d_cave * m)
                         }
                         _ => {
-                            // Build dramatic natural rock arch + tunnel underneath
                             let dy = yf - base_y;
                             let ellipse_r = ((u / arch_len).powi(2) + (dy / arch_h).powi(2)).sqrt();
                             let ring = (ellipse_r - 0.85).abs() * arch_len - arch_thick + n3;
                             let slab = v.abs() - arch_thick * 0.85 + n3 * 0.6;
                             let mut arch_sdf = ring.max(slab);
-                            // Cut bottom below ground smoothly
                             if dy < -4.0 {
                                 arch_sdf = arch_sdf.max(-(dy + 6.0));
                             }
-                            let combined = cur.min(arch_sdf);
-                            // Also carve tunnel opening beneath the arch
+                            let combined = smooth_min(cur, arch_sdf, 3.0);
                             let hole_r = ((u / (arch_len * 0.56)).powi(2) + ((dy - 1.0) / (arch_h * 0.62)).powi(2)).sqrt() - 1.0;
                             let hole_sdf = (hole_r * arch_len * 0.5 + n3 * 0.5).max(v.abs() - arch_thick * 1.35);
                             let arched = combined.max(-hole_sdf);
@@ -785,18 +828,6 @@ pub fn apply_region_stamp(
 
                     if (new_sdf - cur).abs() > 0.01 {
                         world.set_sdf(x, y, z, new_sdf.clamp(-8.0, 8.0));
-                        if new_sdf <= 0.5 && cur > 0.0 {
-                            let mat = if yf > snow_line {
-                                VoxelMat::Snow
-                            } else if yf < sea + 3.0 {
-                                VoxelMat::Moss
-                            } else {
-                                VoxelMat::Rock
-                            };
-                            let cidx = world.chunk_index(x / CHUNK_SIZE, y / CHUNK_SIZE, z / CHUNK_SIZE);
-                            let lidx = Chunk::idx(x % CHUNK_SIZE, y % CHUNK_SIZE, z % CHUNK_SIZE);
-                            world.chunks[cidx].mat[lidx] = mat as u8;
-                        }
                     }
                 }
             }
@@ -806,7 +837,6 @@ pub fn apply_region_stamp(
         return;
     }
 
-    // Height + 3D overhang stamps
     let mut target_h = vec![0.0f32; bw * bd];
     let mut stamp_basalt = vec![0.0f32; bw * bd];
 
@@ -820,39 +850,38 @@ pub fn apply_region_stamp(
                 continue;
             }
 
-            let lx = (x as f32 - region.center.x) / region.radius_x.max(2.0); // -1..1
+            let lx = (x as f32 - region.center.x) / region.radius_x.max(2.0);
             let lz = (z as f32 - region.center.z) / region.radius_z.max(2.0);
             let r = (lx * lx + lz * lz).sqrt();
 
-            // Domain warp inside stamp for organic natural look
-            let wx = fbm2(lx * 2.5, lz * 2.5, seed.wrapping_add(13), 3, 0.5) * 0.22;
-            let wz = fbm2(lx * 2.5 + 3.7, lz * 2.5 - 2.1, seed.wrapping_add(37), 3, 0.5) * 0.22;
+            let wx = fbm2(lx * 2.2, lz * 2.2, seed.wrapping_add(13), 3, 0.5) * 0.22;
+            let wz = fbm2(lx * 2.2 + 3.7, lz * 2.2 - 2.1, seed.wrapping_add(37), 3, 0.5) * 0.22;
             let px = lx + wx;
             let pz = lz + wz;
 
-            let max_elev = (sy as f32) - 5.0;
+            let max_elev = (sy as f32) - 6.0;
             let mut basalt = 0.0f32;
 
             let feature_h = match params.stamp {
                 RegionStamp::AlpineMountain => {
-                    let cone = (1.0 - r.clamp(0.0, 1.0)).powf(1.35);
-                    let ridge = ridged2(px * 2.4, pz * 2.4, seed, 5, 0.54);
-                    let spur = ridged2(px * 4.5, pz * 4.5, seed + 91, 3, 0.5);
-                    let peak_boost = 44.0 * strength;
-                    let delta = cone * peak_boost * (0.38 + ridge * 0.72 + spur * 0.18 * rough);
+                    let cone = (1.0 - r.clamp(0.0, 1.0)).powf(1.4);
+                    let ridge = soft_ridged2(px * 2.2, pz * 2.2, seed, 5, 0.50);
+                    let spur = soft_ridged2(px * 4.0, pz * 4.0, seed + 91, 3, 0.46);
+                    let peak_boost = 48.0 * strength;
+                    let delta = cone * peak_boost * (0.44 + ridge * 0.62 + spur * 0.14 * rough);
                     match params.blend_mode {
                         BlendMode::AddRaise => oh + delta,
                         BlendMode::CarveLower => oh - delta * 0.7,
                         BlendMode::MaxUnion => oh.max(center_h.max(sea) + delta),
-                        BlendMode::BlendReplace => sea.max(center_h - 4.0) + delta,
+                        BlendMode::BlendReplace => sea.max(center_h - 3.0) + delta,
                     }
                 }
                 RegionStamp::VolcanoCaldera => {
-                    let cone = (1.0 - r.clamp(0.0, 1.0)).powf(1.15);
-                    let ridge = ridged2(px * 3.0, pz * 3.0, seed, 4, 0.52);
-                    let crater = (1.0 - smoothstep(0.10, 0.34, r)) * (26.0 * strength);
-                    let delta = cone * (48.0 * strength) * (0.72 + ridge * 0.38 * rough) - crater;
-                    basalt = smoothstep(0.95, 0.25, r);
+                    let cone = (1.0 - r.clamp(0.0, 1.0)).powf(1.2);
+                    let ridge = soft_ridged2(px * 2.7, pz * 2.7, seed, 4, 0.48);
+                    let crater = (1.0 - smoothstep(0.10, 0.34, r)) * (28.0 * strength);
+                    let delta = cone * (52.0 * strength) * (0.74 + ridge * 0.32 * rough) - crater;
+                    basalt = smoothstep(0.90, 0.25, r);
                     match params.blend_mode {
                         BlendMode::AddRaise => oh + delta,
                         BlendMode::CarveLower => oh - delta.abs() * 0.6,
@@ -862,10 +891,10 @@ pub fn apply_region_stamp(
                 }
                 RegionStamp::MesaPlateau => {
                     let plateau_r = (px * px + pz * pz).sqrt();
-                    let top_mask = 1.0 - smoothstep(0.45, 0.78, plateau_r);
-                    let detail = fbm2(px * 4.5, pz * 4.5, seed, 3, 0.5) * 3.0 * rough;
+                    let top_mask = 1.0 - smoothstep(0.45, 0.80, plateau_r);
+                    let detail = fbm2(px * 4.0, pz * 4.0, seed, 3, 0.48) * 2.6 * rough;
                     let raw = center_h + top_mask * (28.0 * strength) + detail;
-                    let h_t = terrace(raw, 6.5, 0.68);
+                    let h_t = smooth_terrace(raw, 7.5, 0.62);
                     match params.blend_mode {
                         BlendMode::AddRaise => oh + (h_t - center_h).max(0.0),
                         BlendMode::CarveLower => oh - (h_t - center_h).max(0.0),
@@ -877,29 +906,28 @@ pub fn apply_region_stamp(
                     let angle = (seed as f32 * 1.17) % std::f32::consts::TAU;
                     let u = lx * angle.cos() - lz * angle.sin();
                     let v = lx * angle.sin() + lz * angle.cos();
-                    let meander = (u * 3.4).sin() * 0.24 + fbm2(u * 3.0, v * 3.0, seed, 3, 0.5) * 0.12;
+                    let meander = (u * 3.0).sin() * 0.24 + fbm2(u * 2.8, v * 2.8, seed, 3, 0.48) * 0.12;
                     let dist = (v - meander).abs();
-                    let cut = (1.0 - smoothstep(0.08, 0.42, dist)) * (1.0 - smoothstep(0.75, 1.0, u.abs()));
-                    let stepped = terrace(oh - cut * 28.0 * strength, 5.5, 0.45);
+                    let cut = (1.0 - smoothstep(0.08, 0.44, dist)) * (1.0 - smoothstep(0.75, 1.0, u.abs()));
+                    let stepped = smooth_terrace(oh - cut * 28.0 * strength, 6.0, 0.40);
                     stepped.max(3.5)
                 }
                 RegionStamp::LakeBasin => {
                     let bowl = (1.0 - (r * r).clamp(0.0, 1.0)).powf(1.3);
-                    let rim = fbm2(px * 3.5, pz * 3.5, seed, 3, 0.5) * 3.0 * rough;
+                    let rim = fbm2(px * 3.2, pz * 3.2, seed, 3, 0.48) * 2.4 * rough;
                     let depth = 20.0 * strength;
-                    let floor = (sea - 9.0 * strength).max(3.5);
-                    let target = oh.min(sea + 1.5) - bowl * depth + rim * (1.0 - bowl);
+                    let floor = (sea - 10.0 * strength).max(3.5);
                     match params.blend_mode {
                         BlendMode::CarveLower | BlendMode::BlendReplace => {
-                            oh - bowl * (oh - floor).max(depth * 0.65) + rim * 0.4
+                            oh - bowl * (oh - floor).max(depth * 0.65) + rim * 0.35
                         }
-                        _ => target.max(3.5),
+                        _ => (oh.min(sea + 1.5) - bowl * depth + rim * (1.0 - bowl)).max(3.5),
                     }
                 }
                 RegionStamp::TerracedHills => {
-                    let hills = (fbm2(px * 2.6, pz * 2.6, seed, 4, 0.5) * 0.5 + 0.5) * 26.0 * strength;
+                    let hills = (fbm2(px * 2.4, pz * 2.4, seed, 4, 0.48) * 0.5 + 0.5) * 26.0 * strength;
                     let raw = sea + 4.0 + hills;
-                    let h_t = terrace(raw, 5.0, 0.72);
+                    let h_t = smooth_terrace(raw, 6.0, 0.65);
                     match params.blend_mode {
                         BlendMode::AddRaise => oh + hills * 0.5,
                         BlendMode::MaxUnion => oh.max(h_t),
@@ -907,8 +935,8 @@ pub fn apply_region_stamp(
                     }
                 }
                 RegionStamp::CoastalIsland => {
-                    let dome = (1.0 - smoothstep(0.15, 0.92, (px * px + pz * pz).sqrt())).powf(1.2);
-                    let ridge = ridged2(px * 3.2, pz * 3.2, seed, 4, 0.5);
+                    let dome = (1.0 - smoothstep(0.15, 0.92, (px * px + pz * pz).sqrt())).powf(1.25);
+                    let ridge = soft_ridged2(px * 2.8, pz * 2.8, seed, 4, 0.48);
                     let raw = sea - 7.0 + dome * (24.0 + ridge * 24.0 * rough) * strength;
                     match params.blend_mode {
                         BlendMode::MaxUnion => oh.max(raw),
@@ -916,7 +944,7 @@ pub fn apply_region_stamp(
                     }
                 }
                 RegionStamp::FlattenPlateau => {
-                    let jitter = fbm2(px * 5.0, pz * 5.0, seed, 2, 0.5) * 0.6 * rough;
+                    let jitter = fbm2(px * 4.5, pz * 4.5, seed, 2, 0.48) * 0.5 * rough;
                     center_h + jitter
                 }
                 RegionStamp::SmoothTerrain | RegionStamp::StoneArchCave => oh,
@@ -927,7 +955,9 @@ pub fn apply_region_stamp(
         }
     }
 
-    // Write updated 3D SDF & materials inside the region AABB
+    // Gentle polish pass on the stamped heightfield for silky integration
+    polish_heightfield(&mut target_h, bw, bd, 1);
+
     for z in min_z..=max_z {
         for x in min_x..=max_x {
             let m = region.mask_at(x as f32, z as f32);
@@ -949,27 +979,29 @@ pub fn apply_region_stamp(
                 let cur = world.get_sdf(x as i32, y as i32, z as i32);
                 let mut new_sdf = yf - th;
 
-                if overhang > 0.01 && (yf - th).abs() < 11.0 && slope > 0.55 {
+                if overhang > 0.01 && (yf - th).abs() < 10.0 && slope > 0.72 {
                     let n3 = fbm3(
-                        x as f32 * 0.06,
-                        yf * 0.095,
-                        z as f32 * 0.06,
+                        x as f32 * 0.045,
+                        yf * 0.075,
+                        z as f32 * 0.045,
                         seed.wrapping_add(401),
                         3,
                     );
-                    let strata = (yf * 0.4).sin() * 0.35;
-                    let cf = ((slope - 0.55) * 0.85).clamp(0.0, 1.0);
-                    new_sdf += (n3 * 3.8 + strata * 1.4) * overhang * cf;
+                    let cf = smoothstep(0.72, 1.55, slope);
+                    new_sdf += n3 * 3.2 * overhang * cf;
                 }
 
                 let blended = (cur + (new_sdf - cur) * m).clamp(-8.0, 8.0);
                 world.set_sdf(x, y, z, blended);
 
                 if blended <= 1.5 && m > 0.25 {
-                    let mat = choose_material(yf, th, slope, sea, snow_line, basalt_w, x, z, seed);
                     let cidx = world.chunk_index(x / CHUNK_SIZE, y / CHUNK_SIZE, z / CHUNK_SIZE);
                     let lidx = Chunk::idx(x % CHUNK_SIZE, y % CHUNK_SIZE, z % CHUNK_SIZE);
-                    world.chunks[cidx].mat[lidx] = mat as u8;
+                    world.chunks[cidx].mat[lidx] = if basalt_w > 0.42 {
+                        VoxelMat::Basalt as u8
+                    } else {
+                        VoxelMat::Auto as u8
+                    };
                     world.chunks[cidx].sediment[lidx] *= 1.0 - m * 0.8;
                 }
             }
@@ -978,6 +1010,18 @@ pub fn apply_region_stamp(
 
     world.mark_region_dirty(min_v, max_v);
     world.recompute_surface_heights_rect(min_x, min_z, max_x, max_z);
+    // Reset local water depth inside the stamped region so newly raised mountains don't carry old bay water!
+    for z in min_z..=max_z {
+        for x in min_x..=max_x {
+            let m = region.mask_at(x as f32, z as f32);
+            if m > 0.01 {
+                let i2 = world.idx_2d(x, z);
+                let h = world.surface_height[i2];
+                world.water_depth[i2] = (world.sea_level - h).max(0.0);
+                world.flow_wear[i2] *= 1.0 - m;
+            }
+        }
+    }
 }
 
 fn smooth_region_sdf(
@@ -1012,7 +1056,7 @@ fn smooth_region_sdf(
         }
     }
 
-    let k = (0.55 * strength).clamp(0.1, 0.95);
+    let k = (0.60 * strength).clamp(0.1, 0.95);
     for y in 2..(sy - 2) {
         for z in min_z..=max_z {
             for x in min_x..=max_x {
@@ -1100,7 +1144,7 @@ pub fn apply_sculpt_brush(
                         SculptBrush::Raise => {
                             let next = (cur - falloff * strength * 1.4).clamp(-8.0, 8.0);
                             world.set_sdf(x as usize, y as usize, z as usize, next);
-                            if next <= 0.5 && cur > 0.0 {
+                            if next <= 0.5 && cur > 0.0 && paint_mat != VoxelMat::Auto {
                                 let cidx = world.chunk_index(
                                     x as usize / CHUNK_SIZE,
                                     y as usize / CHUNK_SIZE,

@@ -76,6 +76,7 @@ pub fn load_project(path: &Path) -> Result<(ProjectFile, VoxelWorld), String> {
 
     let mut world = VoxelWorld::new(proj.resolution);
     world.sea_level = proj.sea_level;
+    world.snow_line = (world.size_y as f32) * proj.world_gen.snow_line_ratio;
     if proj.surface_height.len() == world.surface_height.len() {
         world.surface_height.clone_from(&proj.surface_height);
         world.water_depth.clone_from(&proj.water_depth);

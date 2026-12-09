@@ -115,13 +115,13 @@ impl StudioEngine {
         width: u32,
         height: u32,
     ) -> Self {
-        let resolution = WorldResolution::Standard256;
+        let resolution = WorldResolution::Region384;
         let mut world = VoxelWorld::new(resolution);
         let world_gen = WorldGenParams::default();
         generate_world(&mut world, &world_gen);
 
         let mut sim = GpuWaterSim::new(device, world.size_x as u32, world.size_z as u32);
-        sim.upload_from_world(queue, &world, false);
+        sim.upload_from_world(queue, &world, true);
 
         let mut renderer =
             SceneRenderer::new(device, surface_format, width, height, &world, &sim);
@@ -130,14 +130,14 @@ impl StudioEngine {
 
         let aspect = (width as f32) / (height.max(1) as f32);
         let mut camera = Camera::new(world.center_world(), aspect);
-        camera.yaw = 0.62;
-        camera.pitch = 0.48;
-        camera.distance = 225.0;
+        camera.yaw = 0.42;
+        camera.pitch = 0.34;
+        camera.distance = 295.0;
 
         let mut region = RegionSelection::default();
-        region.center = Vec3::new(world.size_x as f32 * 0.48, world.sea_level, world.size_z as f32 * 0.46);
-        region.radius_x = 38.0;
-        region.radius_z = 38.0;
+        region.center = Vec3::new(world.size_x as f32 * 0.52, world.sea_level, world.size_z as f32 * 0.48);
+        region.radius_x = 54.0;
+        region.radius_z = 54.0;
         region.active = true;
 
         let mut physics = PhysicsParams::default();
@@ -175,9 +175,9 @@ impl StudioEngine {
 
     fn reset_camera(&mut self) {
         self.camera.target = self.world.center_world();
-        self.camera.yaw = 0.62;
-        self.camera.pitch = 0.48;
-        self.camera.distance = (self.world.size_x as f32) * 0.88;
+        self.camera.yaw = 0.42;
+        self.camera.pitch = 0.34;
+        self.camera.distance = (self.world.size_x as f32) * 0.78;
     }
 
     fn rebuild_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, new_res: Option<WorldResolution>) {
@@ -192,7 +192,7 @@ impl StudioEngine {
         generate_world(&mut self.world, &self.world_gen);
         let meshes = mesh_dirty_chunks(&mut self.world);
         self.renderer.upload_chunk_meshes(device, &meshes);
-        self.sim.upload_from_world(queue, &self.world, false);
+        self.sim.upload_from_world(queue, &self.world, true);
         self.physics.springs = GpuWaterSim::auto_place_mountain_springs(&self.world);
 
         self.region.center = Vec3::new(
@@ -1047,7 +1047,7 @@ fn run_headless_verification(out_dir: &PathBuf) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
 
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut world = VoxelWorld::new(WorldResolution::Standard256);
+    let mut world = VoxelWorld::new(WorldResolution::Region384);
     let world_gen = WorldGenParams::default();
 
     let t0 = Instant::now();
@@ -1055,7 +1055,7 @@ fn run_headless_verification(out_dir: &PathBuf) -> Result<(), String> {
     let gen_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
     let mut sim = GpuWaterSim::new(&device, world.size_x as u32, world.size_z as u32);
-    sim.upload_from_world(&queue, &world, false);
+    sim.upload_from_world(&queue, &world, true);
 
     let mut renderer = SceneRenderer::new(&device, format, width, height, &world, &sim);
     let t1 = Instant::now();
@@ -1193,27 +1193,38 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
 
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut world = VoxelWorld::new(WorldResolution::Standard256);
+    let mut world = VoxelWorld::new(WorldResolution::Region384);
     let mut world_gen = WorldGenParams::default();
+    let t0 = Instant::now();
     generate_world(&mut world, &world_gen);
+    let gen_ms = t0.elapsed().as_secs_f32() * 1000.0;
 
     let mut sim = GpuWaterSim::new(&device, world.size_x as u32, world.size_z as u32);
-    sim.upload_from_world(&queue, &world, false);
+    sim.upload_from_world(&queue, &world, true);
 
     let mut renderer = SceneRenderer::new(&device, format, width, height, &world, &sim);
+    let t1 = Instant::now();
     let meshes = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &meshes);
+    let mesh_ms = t1.elapsed().as_secs_f32() * 1000.0;
+    println!(
+        "Region 384x112x384 (16.5M voxels) generated in {:.1} ms, Surface Nets meshed in {:.1} ms ({} tris)",
+        gen_ms, mesh_ms, renderer.total_triangles
+    );
 
     let mut visual = VisualParams::default();
-    let mut camera = Camera::new(world.center_world(), width as f32 / height as f32);
-    camera.yaw = 0.54;
-    camera.pitch = 0.38;
-    camera.distance = 205.0;
+    let mut camera = Camera::new(
+        Vec3::new(192.0, 32.0, 185.0),
+        width as f32 / height as f32,
+    );
+    camera.yaw = 0.36;
+    camera.pitch = 0.30;
+    camera.distance = 265.0;
 
     let mut region = RegionSelection::default();
     region.active = false;
 
-    // Shot 1: Hero Procedural Alpine Fjord & 3D Stone Arch (Non-Physics)
+    // Shot 1: Hero Sweeping Coastal & Alpine Region (384x112x384, Non-Physics)
     renderer.render_to_png(
         &device,
         &queue,
@@ -1225,54 +1236,66 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
         &[],
         2.0,
     )?;
-    println!("Rendered 01_alpine_fjord.png");
+    println!("Rendered 01_alpine_fjord.png (Sweeping Coastal & Alpine Region)");
 
-    // Clip 1: 120-frame (4s @ 30fps) 360° cinematic turntable of Alpine Fjord & Stone Arch
+    // Clip 1: 120-frame (4s @ 30fps) sweeping aerial showcase flyover across bay, stone arch, highland lake & alpine peaks!
     for f in 0..120u32 {
         let t = f as f32 / 120.0;
+        let angle = t * std::f32::consts::TAU;
         let mut c = camera.clone();
-        c.yaw = 0.54 + t * std::f32::consts::TAU;
-        c.pitch = 0.36 + (t * std::f32::consts::TAU).sin() * 0.05;
-        c.distance = 202.0 + (t * std::f32::consts::TAU * 2.0).cos() * 10.0;
+        c.target = Vec3::new(192.0 + angle.sin() * 18.0, 32.0, 188.0 + angle.cos() * 12.0);
+        c.yaw = 0.36 + t * std::f32::consts::TAU;
+        c.pitch = 0.28 + angle.sin() * 0.06;
+        c.distance = 258.0 + (angle * 2.0).cos() * 18.0;
         let fp = frames_orbit_dir.join(format!("frame_{:04}.png", f));
         renderer.render_to_png(&device, &queue, &fp, &c, &world, &visual, &region, &[], f as f32 * 0.05)?;
     }
-    println!("Rendered 120 turntable frames");
+    println!("Rendered 120 regional flyover frames");
 
-    // Shot 2 & Clip 2: Region Mountain Regeneration -> GPU Physics Erosion & Flowing Rivers!
+    // Shot 2 & Clip 2: Region Mountain Regeneration right in the central meadow valley -> GPU Physics Erosion & Rivers!
     region.active = true;
-    region.center = Vec3::new(148.0, world.sea_level, 136.0);
-    region.radius_x = 40.0;
-    region.radius_z = 40.0;
-    region.feather = 0.30;
+    region.center = Vec3::new(242.0, world.sea_level, 178.0);
+    region.radius_x = 58.0;
+    region.radius_z = 58.0;
+    region.feather = 0.36;
 
-    // Frames 0..24: show region ring pulsing on original fjord before mountain stamp
     for f in 0..24u32 {
         let mut c = camera.clone();
-        c.yaw = 0.50 + (f as f32 / 150.0) * 0.45;
+        c.yaw = 0.30 + (f as f32 / 150.0) * 0.42;
+        c.pitch = 0.31;
+        c.distance = 255.0;
         let fp = frames_phys_dir.join(format!("frame_{:04}.png", f));
         renderer.render_to_png(&device, &queue, &fp, &c, &world, &visual, &region, &[], f as f32 * 0.06)?;
     }
 
-    // Stamp Alpine Mountain Peak right inside selected region!
     let stamp = RegionStampParams {
         stamp: RegionStamp::AlpineMountain,
         seed: 777,
-        strength: 1.35,
-        roughness: 0.65,
-        overhang: 0.45,
-        blend_mode: BlendMode::MaxUnion,
+        strength: 1.25,
+        roughness: 0.56,
+        overhang: 0.30,
+        blend_mode: BlendMode::AddRaise,
     };
+    let t_stamp = Instant::now();
     apply_region_stamp(&mut world, &region, &stamp, world_gen.snow_line_ratio);
     let rmeshes = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &rmeshes);
-    sim.upload_from_world(&queue, &world, false);
+    sim.upload_from_world(&queue, &world, true);
+    println!(
+        "Region Mountain regeneration + dirty remesh: {:.1} ms ({} dirty chunks)",
+        t_stamp.elapsed().as_secs_f32() * 1000.0,
+        rmeshes.len()
+    );
 
+    let mut c_stamp = camera.clone();
+    c_stamp.yaw = 0.38;
+    c_stamp.pitch = 0.31;
+    c_stamp.distance = 255.0;
     renderer.render_to_png(
         &device,
         &queue,
         &out_dir.join("02_region_mountain.png"),
-        &camera,
+        &c_stamp,
         &world,
         &visual,
         &region,
@@ -1281,34 +1304,36 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     )?;
     println!("Rendered 02_region_mountain.png");
 
-    // Frames 24..48: show the newly stamped mountain inside the glowing region ring
     for f in 24..48u32 {
         let mut c = camera.clone();
-        c.yaw = 0.50 + (f as f32 / 150.0) * 0.45;
+        c.yaw = 0.30 + (f as f32 / 150.0) * 0.42;
+        c.pitch = 0.31;
+        c.distance = 255.0;
         let fp = frames_phys_dir.join(format!("frame_{:04}.png", f));
         renderer.render_to_png(&device, &queue, &fp, &c, &world, &visual, &region, &[], f as f32 * 0.06)?;
     }
 
-    // Frames 48..150: Activate GPU Physics (Rain + Mountain Springs + Hydraulic & Thermal Erosion)!
+    // Frames 48..150: Activate GPU Physics (Rain + Mountain Springs + Balanced Hydraulic & Thermal Erosion)!
     region.active = false;
     let mut physics = PhysicsParams::default();
     physics.physics_enabled = true;
-    physics.rain_rate = 0.052;
-    physics.erosion_rate = 0.48;
-    physics.deposition_rate = 0.40;
-    physics.thermal_rate = 0.38;
+    physics.rain_rate = 0.024;
+    physics.erosion_rate = 0.20;
+    physics.deposition_rate = 0.38;
+    physics.thermal_rate = 0.24;
     physics.springs = GpuWaterSim::auto_place_mountain_springs(&world);
 
     for f in 48..150u32 {
-        sim.step(&device, &queue, &world, &physics, &region, 3);
-        if (f - 48) % 3 == 0 {
+        sim.step(&device, &queue, &world, &physics, &region, 2);
+        if (f - 48) % 6 == 0 {
             sim.sync_to_world(&device, &queue, &mut world, None);
             let em = mesh_dirty_chunks(&mut world);
             renderer.upload_chunk_meshes(&device, &em);
         }
         let mut c = camera.clone();
-        c.yaw = 0.50 + (f as f32 / 150.0) * 0.45;
-        c.pitch = 0.38 + ((f - 48) as f32 / 102.0) * 0.06;
+        c.yaw = 0.30 + (f as f32 / 150.0) * 0.42;
+        c.pitch = 0.31 + ((f - 48) as f32 / 102.0) * 0.05;
+        c.distance = 255.0 - ((f - 48) as f32 / 102.0) * 20.0;
         let fp = frames_phys_dir.join(format!("frame_{:04}.png", f));
         renderer.render_to_png(
             &device,
@@ -1322,14 +1347,14 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
             f as f32 * 0.06,
         )?;
     }
-    // Final voxel sync + Shot 3
     sim.sync_to_world(&device, &queue, &mut world, None);
     let em = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &em);
 
     let mut c_phys = camera.clone();
-    c_phys.yaw = 0.78;
-    c_phys.pitch = 0.42;
+    c_phys.yaw = 0.62;
+    c_phys.pitch = 0.34;
+    c_phys.distance = 235.0;
     renderer.render_to_png(
         &device,
         &queue,
@@ -1343,78 +1368,85 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     )?;
     println!("Rendered 03_physics_erosion_rivers.png + 150 physics frames");
 
-    // Shot 4: Stratified Red Canyon Oasis
+    // Shot 4: Close-up Golden-Hour Water Reflections, Coastal Bay & Snow-Capped Alpine Horizon!
+    world_gen = WorldGenParams::default();
+    generate_world(&mut world, &world_gen);
+    let m_close = mesh_dirty_chunks(&mut world);
+    renderer.upload_chunk_meshes(&device, &m_close);
+    sim.upload_from_world(&queue, &world, true);
+    visual = VisualParams::default();
+    visual.sun_azimuth_deg = 24.0;
+    visual.sun_elevation_deg = 18.0;
+    let mut c_cove = camera.clone();
+    c_cove.target = Vec3::new(192.0, 28.0, 175.0);
+    c_cove.yaw = 0.14;
+    c_cove.pitch = 0.16;
+    c_cove.distance = 225.0;
+    renderer.render_to_png(
+        &device,
+        &queue,
+        &out_dir.join("04_coastal_arch_water.png"),
+        &c_cove,
+        &world,
+        &visual,
+        &region,
+        &[],
+        3.6,
+    )?;
+    println!("Rendered 04_coastal_arch_water.png (Golden-Hour Water Reflections & Alpine Bay)");
+
+    // Shot 5: Stratified Red Canyon Highlands (Grand Vista)
     world_gen = WorldGenParams {
         preset: WorldPreset::CanyonHighlands,
         seed: 2048,
-        mountain_height: 1.15,
-        terrace_strength: 0.55,
-        overhang_strength: 0.45,
-        sea_level_ratio: 0.26,
-        snow_line_ratio: 0.98,
-        ..Default::default()
-    };
-    generate_world(&mut world, &world_gen);
-    let m4 = mesh_dirty_chunks(&mut world);
-    renderer.upload_chunk_meshes(&device, &m4);
-    sim.upload_from_world(&queue, &world, false);
-    visual.palette = ColorPalette::RedCanyon;
-    visual.sun_azimuth_deg = 25.0;
-    visual.sun_elevation_deg = 24.0;
-    camera.yaw = 0.85;
-    camera.pitch = 0.36;
-    camera.distance = 195.0;
-    renderer.render_to_png(&device, &queue, &out_dir.join("04_red_canyon.png"), &camera, &world, &visual, &region, &[], 2.5)?;
-    println!("Rendered 04_red_canyon.png");
-
-    // Shot 5: Volcanic Caldera Highlands
-    world_gen = WorldGenParams {
-        preset: WorldPreset::VolcanicCaldera,
-        seed: 8812,
-        mountain_height: 1.18,
-        terrace_strength: 0.22,
-        overhang_strength: 0.40,
-        sea_level_ratio: 0.27,
+        mountain_height: 1.25,
+        terrace_strength: 0.56,
+        overhang_strength: 0.35,
+        sea_level_ratio: 0.25,
+        snow_line_ratio: 0.99,
         ..Default::default()
     };
     generate_world(&mut world, &world_gen);
     let m5 = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &m5);
-    sim.upload_from_world(&queue, &world, false);
-    visual.palette = ColorPalette::VolcanicHighlands;
-    visual.sun_azimuth_deg = 52.0;
-    visual.sun_elevation_deg = 25.0;
-    camera.yaw = 0.42;
-    camera.pitch = 0.41;
-    camera.distance = 205.0;
-    renderer.render_to_png(&device, &queue, &out_dir.join("05_volcanic_caldera.png"), &camera, &world, &visual, &region, &[], 3.5)?;
-    println!("Rendered 05_volcanic_caldera.png");
+    sim.upload_from_world(&queue, &world, true);
+    visual.palette = ColorPalette::RedCanyon;
+    visual.sun_azimuth_deg = 28.0;
+    visual.sun_elevation_deg = 23.0;
+    camera.target = Vec3::new(192.0, 38.0, 192.0);
+    camera.yaw = 0.65;
+    camera.pitch = 0.42;
+    camera.distance = 280.0;
+    renderer.render_to_png(&device, &queue, &out_dir.join("05_red_canyon.png"), &camera, &world, &visual, &region, &[], 2.5)?;
+    println!("Rendered 05_red_canyon.png");
 
     // Shot 6: Tropical Lagoon Archipelago
     world_gen = WorldGenParams {
         preset: WorldPreset::Archipelago,
         seed: 5510,
-        mountain_height: 1.05,
-        terrace_strength: 0.18,
-        overhang_strength: 0.35,
-        sea_level_ratio: 0.30,
+        mountain_height: 1.0,
+        terrace_strength: 0.14,
+        overhang_strength: 0.26,
+        sea_level_ratio: 0.29,
+        snow_line_ratio: 0.98,
         ..Default::default()
     };
     generate_world(&mut world, &world_gen);
     let m6 = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &m6);
-    sim.upload_from_world(&queue, &world, false);
+    sim.upload_from_world(&queue, &world, true);
     visual.palette = ColorPalette::TropicalAtoll;
     visual.sun_azimuth_deg = 40.0;
-    visual.sun_elevation_deg = 32.0;
-    camera.yaw = 0.62;
-    camera.pitch = 0.38;
-    camera.distance = 205.0;
+    visual.sun_elevation_deg = 28.0;
+    camera.target = Vec3::new(192.0, 30.0, 192.0);
+    camera.yaw = 0.56;
+    camera.pitch = 0.30;
+    camera.distance = 245.0;
     renderer.render_to_png(&device, &queue, &out_dir.join("06_tropical_archipelago.png"), &camera, &world, &visual, &region, &[], 4.0)?;
     println!("Rendered 06_tropical_archipelago.png");
 
-    // Export a crisp lightweight web-ready 3D GLB (128x80x128 Alpine Fjord + Arch) for interactive GitHub Pages <model-viewer>!
-    let mut web_world = VoxelWorld::new(WorldResolution::Fast128);
+    // Export a crisp lightweight web-ready 3D GLB of the new Sweeping Coastal & Alpine Region for interactive <model-viewer>!
+    let mut web_world = VoxelWorld::new(WorldResolution::Fast256);
     let web_gen = WorldGenParams::default();
     generate_world(&mut web_world, &web_gen);
     let web_glb = out_dir.join("terravox_showcase_web.glb");
@@ -1425,7 +1457,7 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
             chunked_nodes: false,
             include_water: true,
             center_origin: true,
-            scale: 0.1,
+            scale: 0.08,
         },
         &web_glb,
     )?;

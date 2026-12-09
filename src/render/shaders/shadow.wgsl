@@ -10,6 +10,7 @@ struct FrameUniforms {
     region_extra: vec4<f32>,
     cursor_ring: vec4<f32>,
     viewport: vec4<f32>,
+    env_extra: vec4<f32>,
     spring_markers: array<vec4<f32>, 8>,
 }
 

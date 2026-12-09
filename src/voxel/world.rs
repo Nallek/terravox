@@ -8,41 +8,46 @@ pub const CHUNK_VOL: usize = CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE;
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VoxelMat {
-    Grass = 0,
-    Rock = 1,
-    Snow = 2,
-    Sand = 3,
-    Dirt = 4,
-    Moss = 5,
-    Basalt = 6,
+    /// Natural continuous procedural biome (smooth per-pixel blending in shader, zero stair-stepping)
+    Auto = 0,
+    Grass = 1,
+    Rock = 2,
+    Snow = 3,
+    Sand = 4,
+    Dirt = 5,
+    Moss = 6,
+    Basalt = 7,
 }
 
 impl VoxelMat {
     pub fn from_u8(v: u8) -> Self {
         match v {
-            0 => Self::Grass,
-            1 => Self::Rock,
-            2 => Self::Snow,
-            3 => Self::Sand,
-            4 => Self::Dirt,
-            5 => Self::Moss,
+            0 => Self::Auto,
+            1 => Self::Grass,
+            2 => Self::Rock,
+            3 => Self::Snow,
+            4 => Self::Sand,
+            5 => Self::Dirt,
+            6 => Self::Moss,
             _ => Self::Basalt,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Grass => "Grass",
-            Self::Rock => "Cliff Rock",
+            Self::Auto => "Auto Biome",
+            Self::Grass => "Lush Grass",
+            Self::Rock => "Cliff Stone",
             Self::Snow => "Alpine Snow",
-            Self::Sand => "Sand",
-            Self::Dirt => "Soil / Talus",
+            Self::Sand => "Shore Sand",
+            Self::Dirt => "Loam / Talus",
             Self::Moss => "Wet Moss",
             Self::Basalt => "Volcanic Basalt",
         }
     }
 
-    pub const ALL: [VoxelMat; 7] = [
+    pub const PAINTABLE: [VoxelMat; 8] = [
+        VoxelMat::Auto,
         VoxelMat::Grass,
         VoxelMat::Rock,
         VoxelMat::Snow,
@@ -57,7 +62,7 @@ impl VoxelMat {
 pub struct Chunk {
     /// Signed distance field: negative = solid, positive = air
     pub sdf: Vec<f32>,
-    /// Material ID (VoxelMat as u8)
+    /// Material ID (VoxelMat as u8; 0 = Auto continuous biome)
     pub mat: Vec<u8>,
     /// Sediment/deposition amount (0..1)
     pub sediment: Vec<f32>,
@@ -69,7 +74,7 @@ impl Chunk {
     pub fn new_air() -> Self {
         Self {
             sdf: vec![4.0; CHUNK_VOL],
-            mat: vec![VoxelMat::Rock as u8; CHUNK_VOL],
+            mat: vec![VoxelMat::Auto as u8; CHUNK_VOL],
             sediment: vec![0.0; CHUNK_VOL],
             dirty: true,
         }
@@ -103,25 +108,25 @@ pub struct RayHit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorldResolution {
-    Fast128,
-    Standard256,
-    High320,
+    Fast256,
+    Region384,
+    Epic512,
 }
 
 impl WorldResolution {
     pub fn chunk_dims(self) -> (usize, usize, usize) {
         match self {
-            Self::Fast128 => (8, 5, 8),      // 128 x 80 x 128
-            Self::Standard256 => (16, 6, 16), // 256 x 96 x 256
-            Self::High320 => (20, 7, 20),     // 320 x 112 x 320
+            Self::Fast256 => (16, 6, 16),   // 256 x 96 x 256
+            Self::Region384 => (24, 7, 24), // 384 x 112 x 384 (High-detail regional default)
+            Self::Epic512 => (32, 7, 32),   // 512 x 112 x 512 (Massive regional canvas)
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Fast128 => "128 × 80 × 128 (Fast)",
-            Self::Standard256 => "256 × 96 × 256 (High Detail)",
-            Self::High320 => "320 × 112 × 320 (Ultra)",
+            Self::Fast256 => "256 × 96 × 256 (Fast)",
+            Self::Region384 => "384 × 112 × 384 (High-Detail Region)",
+            Self::Epic512 => "512 × 112 × 512 (Epic Region)",
         }
     }
 }
@@ -135,6 +140,7 @@ pub struct VoxelWorld {
     pub size_z: usize,
     pub voxel_scale: f32,
     pub sea_level: f32,
+    pub snow_line: f32,
     pub chunks: Vec<Chunk>,
 
     // 2D surface fields (size_x * size_z) synced with GPU water/erosion sim
@@ -165,7 +171,8 @@ impl VoxelWorld {
             size_y,
             size_z,
             voxel_scale: 1.0,
-            sea_level: (size_y as f32) * 0.27,
+            sea_level: (size_y as f32) * 0.24,
+            snow_line: (size_y as f32) * 0.68,
             chunks: (0..total_chunks).map(|_| Chunk::new_air()).collect(),
             surface_height: vec![0.0; area],
             water_depth: vec![0.0; area],
@@ -195,16 +202,6 @@ impl VoxelWorld {
     #[inline]
     pub fn idx_2d(&self, x: usize, z: usize) -> usize {
         x + z * self.size_x
-    }
-
-    #[inline]
-    pub fn in_bounds(&self, x: i32, y: i32, z: i32) -> bool {
-        x >= 0
-            && y >= 0
-            && z >= 0
-            && (x as usize) < self.size_x
-            && (y as usize) < self.size_y
-            && (z as usize) < self.size_z
     }
 
     #[inline]
@@ -269,22 +266,6 @@ impl VoxelWorld {
     }
 
     #[inline]
-    pub fn set_voxel(&mut self, x: usize, y: usize, z: usize, sdf: f32, mat: VoxelMat) {
-        if x >= self.size_x || y >= self.size_y || z >= self.size_z {
-            return;
-        }
-        let cx = x / CHUNK_SIZE;
-        let cy = y / CHUNK_SIZE;
-        let cz = z / CHUNK_SIZE;
-        let cidx = self.chunk_index(cx, cy, cz);
-        let lidx = Chunk::idx(x % CHUNK_SIZE, y % CHUNK_SIZE, z % CHUNK_SIZE);
-        let chunk = &mut self.chunks[cidx];
-        chunk.sdf[lidx] = sdf;
-        chunk.mat[lidx] = mat as u8;
-        chunk.dirty = true;
-    }
-
-    #[inline]
     pub fn set_sdf(&mut self, x: usize, y: usize, z: usize, sdf: f32) {
         if x >= self.size_x || y >= self.size_y || z >= self.size_z {
             return;
@@ -337,8 +318,9 @@ impl VoxelWorld {
         c0 + (c1 - c0) * fz
     }
 
+    /// Wider smooth central-difference SDF gradient for artifact-free, silky lighting normals
     pub fn sample_gradient(&self, p: Vec3) -> Vec3 {
-        let eps = 0.75;
+        let eps = 1.15;
         let gx = self.sample_sdf_trilinear(p + Vec3::new(eps, 0.0, 0.0))
             - self.sample_sdf_trilinear(p - Vec3::new(eps, 0.0, 0.0));
         let gy = self.sample_sdf_trilinear(p + Vec3::new(0.0, eps, 0.0))
@@ -371,7 +353,7 @@ impl VoxelWorld {
         a + (b - a) * fz
     }
 
-    /// Mark all chunks overlapping voxel AABB (expanded by 1 voxel for border seam stitching) dirty
+    /// Mark all chunks overlapping voxel AABB (expanded by 2 voxels for seamless border stitching) dirty
     pub fn mark_region_dirty(&mut self, min_v: IVec3, max_v: IVec3) {
         let min_cx = ((min_v.x - 2).max(0) as usize) / CHUNK_SIZE;
         let min_cy = ((min_v.y - 2).max(0) as usize) / CHUNK_SIZE;
@@ -388,12 +370,6 @@ impl VoxelWorld {
                     self.chunks[idx].dirty = true;
                 }
             }
-        }
-    }
-
-    pub fn mark_all_dirty(&mut self) {
-        for c in &mut self.chunks {
-            c.dirty = true;
         }
     }
 
@@ -452,7 +428,6 @@ impl VoxelWorld {
             c.sediment.clone_from(&snap.sediment);
             c.dirty = true;
         }
-        // Also mark immediate neighbor chunks dirty so seams stay crisp
         let affected: Vec<usize> = entry.chunks.keys().copied().collect();
         self.mark_chunk_neighbors_dirty(&affected);
         let label = entry.label.clone();
@@ -518,7 +493,7 @@ impl VoxelWorld {
         }
     }
 
-    /// Recompute the top solid surface height for every (x, z) column (fast top-down scan with sub-voxel interpolation)
+    /// Recompute the top solid surface height for every (x, z) column
     pub fn recompute_surface_heights(&mut self) {
         self.recompute_surface_heights_rect(0, 0, self.size_x - 1, self.size_z - 1);
     }
@@ -559,18 +534,17 @@ impl VoxelWorld {
                 }
                 let i2 = self.idx_2d(x, z);
                 self.surface_height[i2] = h;
-                // Update static wetness near sea level
+                // Generous damp shoreline wetness band for glossy wet sand & coastal rock
                 let dist_to_sea = h - self.sea_level;
-                if dist_to_sea <= 2.2 {
-                    let shore_wet = (1.0 - (dist_to_sea / 2.2).clamp(0.0, 1.0)).powf(1.5);
+                if dist_to_sea <= 3.2 {
+                    let shore_wet = (1.0 - (dist_to_sea / 3.2).clamp(0.0, 1.0)).powf(1.35);
                     self.wetness[i2] = self.wetness[i2].max(shore_wet);
                 }
             }
         }
     }
 
-    /// Apply height deltas (erosion < 0, deposition > 0) from the GPU physics simulation back into the 3D Voxel SDF
-    /// Preserves caves/overhangs beneath the top surface by only modifying a band around the top surface!
+    /// Apply height deltas (erosion < 0, deposition > 0) from GPU physics sim back into the 3D Voxel SDF
     pub fn apply_surface_deltas(
         &mut self,
         new_heights: &[f32],
@@ -589,15 +563,14 @@ impl VoxelWorld {
                 self.water_depth[i2] = wd;
                 self.flow_wear[i2] = flow_wear[i2].clamp(0.0, 1.0);
 
-                // Update wetness from dynamic water depth + sea level
                 let old_h = self.surface_height[i2];
                 let target_h = new_heights[i2].clamp(1.0, (self.size_y - 2) as f32);
-                let water_wet = if wd > 0.03 {
+                let water_wet = if wd > 0.02 {
                     1.0
-                } else if target_h <= self.sea_level + 2.0 {
-                    (1.0 - ((target_h - self.sea_level) / 2.0).clamp(0.0, 1.0)).powf(1.4)
+                } else if target_h <= self.sea_level + 3.0 {
+                    (1.0 - ((target_h - self.sea_level) / 3.0).clamp(0.0, 1.0)).powf(1.3)
                 } else {
-                    (self.wetness[i2] * 0.92).max(flow_wear[i2] * 0.55)
+                    (self.wetness[i2] * 0.94).max(flow_wear[i2] * 0.85)
                 };
                 self.wetness[i2] = water_wet.clamp(0.0, 1.0);
 
@@ -610,15 +583,13 @@ impl VoxelWorld {
                 }
 
                 let delta = target_h - old_h;
-                if delta.abs() < 0.015 {
+                if delta.abs() < 0.018 {
                     continue;
                 }
 
                 any_changed = true;
                 self.surface_height[i2] = target_h;
 
-                // Modify the 3D SDF in a local vertical band around [min(old_h, target_h)-3 .. max(old_h, target_h)+4]
-                // so caves/arches deeper underground stay untouched!
                 let y_lo = (old_h.min(target_h) - 3.5).floor().max(1.0) as usize;
                 let y_hi = (old_h.max(target_h) + 4.0)
                     .ceil()
@@ -633,9 +604,7 @@ impl VoxelWorld {
 
                 for y in y_lo..=y_hi {
                     let cur = self.get_sdf(x as i32, y as i32, z as i32);
-                    // Shifting surface up by +delta decreases SDF by delta; eroding (-delta) increases SDF
                     let shifted = (cur - delta).clamp(-6.0, 6.0);
-                    // Also anchor near the new surface height smoothly so SDF stays well-conditioned
                     let planar = (y as f32) - target_h;
                     let blend = 0.35;
                     let updated = cur * (1.0 - blend) + planar * blend - delta * (1.0 - blend);
@@ -646,27 +615,10 @@ impl VoxelWorld {
                     };
                     self.set_sdf(x, y, z, final_sdf);
 
-                    // Update material & sediment based on erosion vs deposition
-                    if delta > 0.08 && (y as f32) <= target_h + 1.0 {
+                    // Smoothly accumulate sediment (shader blends this softly without stair-step edges!)
+                    if delta > 0.03 && (y as f32) <= target_h + 1.0 {
                         let cur_sed = self.get_sediment(x as i32, y as i32, z as i32);
-                        self.set_sediment(x, y, z, (cur_sed + delta * 0.45).min(1.0));
-                        let mat = if target_h < self.sea_level + 3.0 || wd > 0.15 {
-                            VoxelMat::Sand
-                        } else {
-                            VoxelMat::Dirt
-                        };
-                        let cidx = self.chunk_index(x / CHUNK_SIZE, y / CHUNK_SIZE, z / CHUNK_SIZE);
-                        let lidx = Chunk::idx(x % CHUNK_SIZE, y % CHUNK_SIZE, z % CHUNK_SIZE);
-                        self.chunks[cidx].mat[lidx] = mat as u8;
-                    } else if delta < -0.32 && (y as f32) <= target_h + 1.0 {
-                        // Deeply eroded gullies expose rock / wet riverbank moss while keeping gentle meadows green!
-                        let cidx = self.chunk_index(x / CHUNK_SIZE, y / CHUNK_SIZE, z / CHUNK_SIZE);
-                        let lidx = Chunk::idx(x % CHUNK_SIZE, y % CHUNK_SIZE, z % CHUNK_SIZE);
-                        self.chunks[cidx].mat[lidx] = if wd > 0.12 && target_h < self.sea_level + 18.0 {
-                            VoxelMat::Moss as u8
-                        } else {
-                            VoxelMat::Rock as u8
-                        };
+                        self.set_sediment(x, y, z, (cur_sed + delta * 0.42).min(1.0));
                     }
                 }
             }
@@ -687,7 +639,6 @@ impl VoxelWorld {
         let ro = origin * inv_scale;
         let max_t = max_dist * inv_scale;
 
-        // Intersect ray with world AABB [0, size]
         let bmin = Vec3::ZERO;
         let bmax = Vec3::new(
             (self.size_x - 1) as f32,
@@ -708,7 +659,6 @@ impl VoxelWorld {
             let p = ro + dir * t;
             let d = self.sample_sdf_trilinear(p);
             if d <= 0.0 {
-                // Binary refine between prev_t and t
                 let mut lo = prev_t;
                 let mut hi = t;
                 if prev_d > 0.0 {
@@ -731,7 +681,6 @@ impl VoxelWorld {
             }
             prev_t = t;
             prev_d = d;
-            // Adaptive step: sphere trace with conservative factor to never miss thin arches/overhangs
             t += (d * 0.65).clamp(0.25, 2.5);
         }
 
@@ -741,7 +690,7 @@ impl VoxelWorld {
     pub fn center_world(&self) -> Vec3 {
         Vec3::new(
             self.size_x as f32 * 0.5 * self.voxel_scale,
-            self.size_y as f32 * 0.35 * self.voxel_scale,
+            self.size_y as f32 * 0.30 * self.voxel_scale,
             self.size_z as f32 * 0.5 * self.voxel_scale,
         )
     }

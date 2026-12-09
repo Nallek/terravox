@@ -10,7 +10,7 @@ use crate::voxel::generator::{RegionSelection, RegionShape};
 use crate::voxel::mesher::{ChunkMeshData, TerrainVertex};
 use crate::voxel::world::VoxelWorld;
 
-const SHADOW_MAP_SIZE: u32 = 2048;
+const SHADOW_MAP_SIZE: u32 = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisualParams {
@@ -30,12 +30,12 @@ impl Default for VisualParams {
     fn default() -> Self {
         Self {
             palette: ColorPalette::AlpineMeadow,
-            sun_azimuth_deg: 46.0,
-            sun_elevation_deg: 27.0,
-            stylization: 0.62,
-            fog_density: 0.00085,
-            wave_height: 0.28,
-            water_clarity: 1.10,
+            sun_azimuth_deg: 42.0,
+            sun_elevation_deg: 24.0,
+            stylization: 0.60,
+            fog_density: 0.00072,
+            wave_height: 0.24,
+            water_clarity: 1.25,
             show_water: true,
             infinite_ocean: true,
             show_chunk_grid: false,
@@ -65,6 +65,7 @@ struct FrameUniforms {
     region_extra: [f32; 4],
     cursor_ring: [f32; 4],
     viewport: [f32; 4],
+    env_extra: [f32; 4],
     spring_markers: [[f32; 4]; 8],
 }
 
@@ -260,7 +261,7 @@ impl SceneRenderer {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -811,6 +812,7 @@ impl SceneRenderer {
                 camera.near,
                 camera.far,
             ],
+            env_extra: [world.snow_line * world.voxel_scale, 0.0, 0.0, 0.0],
             spring_markers,
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));

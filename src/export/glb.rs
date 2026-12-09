@@ -159,7 +159,14 @@ pub fn export_glb(
                 continue;
             }
             let (cx, cy, cz) = world.chunk_coords(chunk_idx);
-            let (pos, nrm, col) = convert_terrain_verts(&cm.vertices, &pal, offset, opts.scale);
+            let (pos, nrm, col) = convert_terrain_verts(
+                &cm.vertices,
+                &pal,
+                offset,
+                opts.scale,
+                world.sea_level * world.voxel_scale,
+                world.snow_line * world.voxel_scale,
+            );
             add_mesh_node(
                 format!("Terrain_Chunk_{}_{}_{}", cx, cy, cz),
                 &pos,
@@ -180,7 +187,14 @@ pub fn export_glb(
                 continue;
             }
             let base = all_pos.len() as u32;
-            let (pos, nrm, col) = convert_terrain_verts(&cm.vertices, &pal, offset, opts.scale);
+            let (pos, nrm, col) = convert_terrain_verts(
+                &cm.vertices,
+                &pal,
+                offset,
+                opts.scale,
+                world.sea_level * world.voxel_scale,
+                world.snow_line * world.voxel_scale,
+            );
             all_pos.extend_from_slice(&pos);
             all_nrm.extend_from_slice(&nrm);
             all_col.extend_from_slice(&col);
@@ -281,11 +295,18 @@ pub fn export_glb(
     })
 }
 
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn convert_terrain_verts(
     verts: &[TerrainVertex],
     pal: &PaletteUniform,
     offset: Vec3,
     scale: f32,
+    sea_level: f32,
+    snow_line: f32,
 ) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>) {
     let mut pos = Vec::with_capacity(verts.len());
     let mut nrm = Vec::with_capacity(verts.len());
@@ -300,28 +321,53 @@ fn convert_terrain_verts(
     let p_basalt = Vec3::new(pal.basalt[0], pal.basalt[1], pal.basalt[2]);
 
     for v in verts {
-        let p = (Vec3::from_array(v.position) - offset) * scale;
+        let wp = Vec3::from_array(v.position);
+        let p = (wp - offset) * scale;
         let n = Vec3::from_array(v.normal).normalize_or_zero();
+        let n_safe = if n.length_squared() > 0.5 { n } else { Vec3::Y };
         pos.push(p.to_array());
-        nrm.push(if n.length_squared() > 0.5 { n.to_array() } else { [0.0, 1.0, 0.0] });
+        nrm.push(n_safe.to_array());
 
-        let mut w_grass = v.mat_a[0];
-        let mut w_rock = v.mat_a[1];
-        let mut w_snow = v.mat_a[2];
-        let w_sand = v.mat_a[3];
-        let w_dirt = v.mat_b[0];
-        let w_moss = v.mat_b[1];
-        let w_basalt = v.mat_b[2];
+        let slope_up = n_safe.y.clamp(0.0, 1.0);
         let flow = v.mat_b[3];
+        let wet = v.wetness.clamp(0.0, 1.0);
 
-        // Match shader cliff-rock slope transition
-        let steep = ((0.68 - n.y) / (0.68 - 0.38)).clamp(0.0, 1.0);
-        let g2r = w_grass * steep * 0.85;
-        w_grass -= g2r;
-        w_rock += g2r;
-        let s2r = w_snow * ((0.55 - n.y) / (0.55 - 0.28)).clamp(0.0, 1.0) * 0.78;
-        w_snow -= s2r;
-        w_rock += s2r;
+        // Continuous smooth biome weights matching terrain.wgsl!
+        let w_sand_auto =
+            (1.0 - smoothstep(sea_level + 1.2, sea_level + 5.2, wp.y)) * smoothstep(0.54, 0.82, slope_up);
+        let w_snow_auto =
+            smoothstep(snow_line - 6.5, snow_line + 8.5, wp.y) * smoothstep(0.56, 0.84, slope_up);
+        let damp_zone =
+            (1.0 - smoothstep(sea_level + 2.0, sea_level + 24.0, wp.y)) * smoothstep(0.42, 0.72, slope_up);
+        let w_moss_auto = ((wet * 0.55 + flow * 0.45) * damp_zone).clamp(0.0, 0.85);
+        let rock_slope = 1.0 - smoothstep(0.52, 0.80, slope_up);
+        let high_crag =
+            smoothstep(snow_line - 16.0, snow_line + 2.0, wp.y) * (1.0 - smoothstep(0.68, 0.90, slope_up));
+        let w_rock_auto = rock_slope.max(high_crag * 0.92).clamp(0.0, 1.0);
+        let w_dirt_auto =
+            smoothstep(0.52, 0.68, slope_up) * (1.0 - smoothstep(0.68, 0.84, slope_up)) * 0.55
+                + flow * 0.40 * (1.0 - w_sand_auto);
+        let w_grass_auto =
+            ((1.0 - w_rock_auto) * (1.0 - w_sand_auto) * (1.0 - w_snow_auto) * (1.0 - w_moss_auto * 0.6))
+                .max(0.0);
+
+        let ov_sum = v.mat_a[0]
+            + v.mat_a[1]
+            + v.mat_a[2]
+            + v.mat_a[3]
+            + v.mat_b[0]
+            + v.mat_b[1]
+            + v.mat_b[2];
+        let ov_blend = ov_sum.clamp(0.0, 1.0);
+        let ov_inv = 1.0 / ov_sum.max(1e-4);
+
+        let w_grass = w_grass_auto * (1.0 - ov_blend) + v.mat_a[0] * ov_inv * ov_blend;
+        let w_rock = w_rock_auto * (1.0 - ov_blend) + v.mat_a[1] * ov_inv * ov_blend;
+        let w_snow = w_snow_auto * (1.0 - ov_blend) + v.mat_a[2] * ov_inv * ov_blend;
+        let w_sand = w_sand_auto * (1.0 - ov_blend) + v.mat_a[3] * ov_inv * ov_blend;
+        let w_dirt = w_dirt_auto * (1.0 - ov_blend) + v.mat_b[0] * ov_inv * ov_blend;
+        let w_moss = w_moss_auto * (1.0 - ov_blend) + v.mat_b[1] * ov_inv * ov_blend;
+        let w_basalt = v.mat_b[2] * ov_inv * ov_blend;
 
         let sum = (w_grass + w_rock + w_snow + w_sand + w_dirt + w_moss + w_basalt).max(1e-4);
         let mut c = (p_grass * w_grass
@@ -333,10 +379,9 @@ fn convert_terrain_verts(
             + p_basalt * w_basalt)
             / sum;
 
-        // Bake subtle flow wear, wetness, and 3D AO directly into linear glTF COLOR_0
         c = c.lerp(p_dirt * 0.65, flow * 0.45);
-        c *= 1.0 - v.wetness.clamp(0.0, 1.0) * 0.35;
-        c *= 0.45 + 0.55 * v.ao.clamp(0.15, 1.0);
+        c *= 1.0 - wet * 0.36;
+        c *= 0.48 + 0.52 * v.ao.clamp(0.18, 1.0);
         col.push([c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0), 1.0]);
     }
 
