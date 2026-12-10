@@ -136,7 +136,11 @@ pub fn build_studio_ui(
                         .size(15.0)
                         .color(Color32::from_rgb(80, 224, 240)),
                 );
-                ui.label(RichText::new("STUDIO").size(11.0).color(Color32::GRAY));
+                ui.label(
+                    RichText::new(format!("STUDIO v{}", env!("CARGO_PKG_VERSION")))
+                        .size(11.0)
+                        .color(Color32::from_rgb(155, 175, 195)),
+                );
                 ui.separator();
 
                 // Tool quick-select pills

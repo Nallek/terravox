@@ -1,8 +1,9 @@
-// High-Detail GPU-Instanced 3D Flora Shader:
-// - Real-time wind-swept sway following live Wind Direction with traveling hillside gust waves
-// - Backlit foliage subsurface translucency (sunlit grass blades, ferns & tree canopies!)
-// - 16-tap Vogel-disk 4096px PCF soft shadow receiving + bark grain + wildflower petal variety
-// - Smooth distance scale fade (zero pop-in for dense 100k+ long grass blades!)
+// High-Detail GPU-Instanced Botanical Flora & Tree Shader (v0.7.0):
+// - Samples 10-layer 512x512 procedural Botanical Atlas (individual oak/maple/birch/willow leaves,
+//   220+ conifer needles, sakura blossoms, palm & fern fronds, woodland berries & fissured tree bark!)
+// - Alpha-cutout leaf silhouettes + double-sided backlit subsurface translucency!
+// - Real-time wind-swept sway & leaf flutter following live Wind Direction
+// - Receives 4096px 8-tap PCF dappled soft shadows + atmospheric perspective
 
 struct FrameUniforms {
     view_proj: mat4x4<f32>,
@@ -41,16 +42,21 @@ struct PaletteUniform {
 @group(0) @binding(2) var shadow_map: texture_depth_2d;
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
 
+@group(1) @binding(0) var bot_albedo_alpha: texture_2d_array<f32>;
+@group(1) @binding(1) var bot_normal_sss_ao: texture_2d_array<f32>;
+@group(1) @binding(2) var bot_sampler: sampler;
+
 struct VertIn {
     @location(0) pos: vec3<f32>,
     @location(1) flex: f32,
     @location(2) normal: vec3<f32>,
     @location(3) ao: f32,
     @location(4) color: vec3<f32>,
-    @location(5) mat_type: f32,
+    @location(5) mat_type: f32, // 0=foliage(pal-tinted), 1=bark, 2=wildflower/preserve-color, 3=birch bark
+    @location(6) uv_layer: vec3<f32>, // xy = UV, z = botanical texture layer (-1 = solid procedural geo)
     // Per-instance attributes
-    @location(6) inst_pos_scale: vec4<f32>,
-    @location(7) inst_rot_tint_kind: vec4<f32>,
+    @location(7) inst_pos_scale: vec4<f32>,
+    @location(8) inst_rot_tint_kind: vec4<f32>,
 }
 
 struct VsOut {
@@ -62,7 +68,8 @@ struct VsOut {
     @location(4) mat_type: f32,
     @location(5) tint_var: f32,
     @location(6) flex: f32,
-    @location(7) shadow_pos: vec4<f32>,
+    @location(7) uv_layer: vec3<f32>,
+    @location(8) shadow_pos: vec4<f32>,
 }
 
 fn hash21(p: vec2<f32>) -> f32 {
@@ -80,15 +87,13 @@ fn vs_main(in: VertIn) -> VsOut {
     let h_scale = in.inst_rot_tint_kind.z;
     let max_dist = in.inst_rot_tint_kind.w;
 
-    // Smooth camera-distance fade so dense long grass & flowers dissolve gracefully into meadow terrain
     let cam_dist = length(frame.camera_pos.xyz - base_pos);
-    let dist_fade = 1.0 - smoothstep(max_dist * 0.62, max_dist, cam_dist);
+    let dist_fade = 1.0 - smoothstep(max_dist * 0.65, max_dist, cam_dist);
 
     let sc = base_scale * dist_fade;
     let cy = cos(yaw);
     let sy = sin(yaw);
 
-    // Local scale + Y-axis yaw rotation
     let lp = vec3<f32>(in.pos.x * sc, in.pos.y * sc * h_scale, in.pos.z * sc);
     let rot_p = vec3<f32>(lp.x * cy - lp.z * sy, lp.y, lp.x * sy + lp.z * cy);
     let rot_n = normalize(vec3<f32>(
@@ -97,22 +102,22 @@ fn vs_main(in: VertIn) -> VsOut {
         in.normal.x * sy + in.normal.z * cy
     ));
 
-    // Real-time traveling wind gust sway aligned with live Wind Direction!
+    // Real-time wind gust sway + individual sprig leaf flutter!
     let time = frame.camera_pos.w;
     let wind_dir = normalize(frame.env_extra.zw + vec2<f32>(1e-4, 0.0));
     let wind_perp = vec2<f32>(-wind_dir.y, wind_dir.x);
 
     let gust_phase = dot(base_pos.xz, wind_dir) * 0.13 - time * 1.45 + sin(base_pos.x * 0.05 - base_pos.z * 0.04) * 1.8;
     let gust = 0.55 + 0.45 * sin(gust_phase);
-    let flutter = sin(dot(base_pos.xz, wind_dir) * 0.65 - time * 3.1 + tint_var * 6.28318 + lp.y * 1.2);
-    let sway_amt = in.flex * sc * (0.28 * gust + 0.11 * flutter);
-    let cross_sway = in.flex * sc * 0.055 * cos(time * 2.4 + tint_var * 12.0 + base_pos.x * 0.2);
+    let flutter = sin(dot(base_pos.xz, wind_dir) * 0.65 - time * 3.2 + tint_var * 6.28318 + lp.y * 1.3 + lp.x * 0.8);
+    let sway_amt = in.flex * sc * (0.24 * gust + 0.095 * flutter);
+    let cross_sway = in.flex * sc * 0.048 * cos(time * 2.5 + tint_var * 12.0 + lp.z * 1.1);
 
     let bend_xz = wind_dir * sway_amt + wind_perp * cross_sway;
-    let bend_drop = -min(dot(bend_xz, bend_xz) * 0.25, 0.35 * sc);
+    let bend_drop = -min(dot(bend_xz, bend_xz) * 0.22, 0.30 * sc);
 
     let world_pos = base_pos + rot_p + vec3<f32>(bend_xz.x, bend_drop, bend_xz.y);
-    let swayed_n = normalize(rot_n + vec3<f32>(bend_xz.x * 0.35, 0.0, bend_xz.y * 0.35));
+    let swayed_n = normalize(rot_n + vec3<f32>(bend_xz.x * 0.25, 0.0, bend_xz.y * 0.25));
 
     var out: VsOut;
     out.world_pos = world_pos;
@@ -122,14 +127,14 @@ fn vs_main(in: VertIn) -> VsOut {
     out.mat_type = in.mat_type;
     out.tint_var = tint_var;
     out.flex = in.flex;
+    out.uv_layer = in.uv_layer;
 
-    // Cull collapsed out-of-range instances cleanly behind clip plane
     if (dist_fade <= 0.005) {
         out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     } else {
         out.clip_pos = frame.view_proj * vec4<f32>(world_pos, 1.0);
     }
-    out.shadow_pos = frame.light_view_proj * vec4<f32>(world_pos + swayed_n * 0.22, 1.0);
+    out.shadow_pos = frame.light_view_proj * vec4<f32>(world_pos + swayed_n * 0.18, 1.0);
     return out;
 }
 
@@ -140,7 +145,7 @@ fn sample_shadow_pcf(shadow_pos: vec4<f32>, world_xz: vec2<f32>) -> f32 {
         return 1.0;
     }
     let texel = 1.0 / 4096.0;
-    let depth = proj.z - 0.0009;
+    let depth = proj.z - 0.00095;
     let rot = hash21(world_xz * 13.7) * 6.28318;
     let golden = 2.3999632;
 
@@ -157,9 +162,34 @@ fn sample_shadow_pcf(shadow_pos: vec4<f32>, world_xz: vec2<f32>) -> f32 {
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let pos = in.world_pos;
+    let layer_f = in.uv_layer.z;
+    var tex_rgb = vec3<f32>(1.0);
+    var tex_sss = 0.65;
+    var tex_ao = 1.0;
+    var tex_n_pert = vec2<f32>(0.0);
+
+    if (layer_f >= -0.5) {
+        let layer_i = i32(round(layer_f));
+        let uv = in.uv_layer.xy;
+        let aa = textureSample(bot_albedo_alpha, bot_sampler, uv, layer_i);
+        // Razor-sharp alpha cutout for individual oak/maple/birch leaves, conifer needles, blossoms & fronds!
+        if (layer_i < 9 && aa.a < 0.42) {
+            discard;
+        }
+        let nsa = textureSample(bot_normal_sss_ao, bot_sampler, uv, layer_i);
+        tex_rgb = aa.rgb;
+        tex_n_pert = (nsa.rg * 2.0 - vec2<f32>(1.0)) * 0.48;
+        tex_sss = nsa.b;
+        tex_ao = nsa.a;
+    }
+
     let n_base = normalize(in.normal);
-    // Double-sided botanical lighting for thin curved grass blades & fern fronds
-    let n = select(-n_base, n_base, is_front || in.mat_type > 0.5);
+    // Double-sided botanical normal for thin leaves & grass blades
+    var n = select(-n_base, n_base, is_front || in.mat_type == 1.0 || in.mat_type >= 2.5);
+    let up_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.92);
+    let t_dir = normalize(cross(up_ref, n));
+    let b_dir = cross(n, t_dir);
+    n = normalize(n + t_dir * tex_n_pert.x + b_dir * tex_n_pert.y);
 
     let view_vec = frame.camera_pos.xyz - pos;
     let dist = length(view_vec);
@@ -167,60 +197,68 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let sun_dir = normalize(frame.sun_dir.xyz);
     let stylize = frame.style_params.x;
 
-    // Palette-harmonized botanical albedo
+    // Rich botanical albedo modulation
     var albedo = in.color;
-    if (in.mat_type < 0.5) {
-        // Foliage / long grass / tree leaves: harmonize with active biome palette + warm/cool per-instance variation!
-        let pal_lush = mix(pal.moss.rgb, pal.grass.rgb * 1.18, clamp(in.ao * 0.85, 0.0, 1.0));
-        let warm_var = vec3<f32>(1.16, 1.06, 0.78);
-        let cool_var = vec3<f32>(0.78, 0.96, 0.90);
+    if (layer_f >= -0.5 && layer_f < 8.5) {
+        // Textured high-detail leaf/needle/blossom/frond sprig!
+        let warm_var = vec3<f32>(1.12, 1.05, 0.86);
+        let cool_var = vec3<f32>(0.86, 0.98, 0.94);
         let inst_tint = mix(cool_var, warm_var, in.tint_var);
-        albedo = mix(in.color, pal_lush * 1.15, 0.52) * inst_tint;
-        // Micro leaf/blade speckle detail up close
-        let leaf_tex = 0.90 + 0.20 * sin(pos.x * 7.5 + pos.y * 5.2 + pos.z * 6.8);
-        albedo *= leaf_tex;
-    } else if (in.mat_type < 1.5) {
-        // Textured bark grain along tree trunks & limbs
-        let bark_grain = 0.84 + 0.30 * sin(pos.x * 14.0 + pos.z * 14.0 + sin(pos.y * 3.0) * 2.5);
-        albedo = in.color * bark_grain * mix(vec3<f32>(0.85, 0.82, 0.80), vec3<f32>(1.12, 1.05, 0.95), in.tint_var);
-    } else {
-        // Wildflower petals: 4 natural meadow species colors!
-        let species = fract(in.tint_var * 4.0);
-        var petal_col = vec3<f32>(0.98, 0.97, 0.92); // Alpine white daisy
-        if (in.tint_var > 0.75) {
-            petal_col = vec3<f32>(0.98, 0.78, 0.14); // Golden buttercup
-        } else if (in.tint_var > 0.50) {
-            petal_col = vec3<f32>(0.68, 0.54, 0.95); // Wild lavender
-        } else if (in.tint_var > 0.25) {
-            petal_col = vec3<f32>(0.96, 0.44, 0.38); // Meadow poppy
+        if (in.mat_type > 1.5 && in.mat_type < 2.5) {
+            // Preserve authentic species colors (Sakura pink, Autumn Crimson Maple, Red Berries!)
+            albedo = tex_rgb * in.color * mix(vec3<f32>(0.92), vec3<f32>(1.10), in.tint_var);
+        } else {
+            // Harmonize green foliage subtly with the world palette while keeping rich botanical leaf contrast!
+            let pal_shift = mix(vec3<f32>(1.0), pal.grass.rgb * 2.15, 0.20);
+            albedo = tex_rgb * in.color * inst_tint * pal_shift;
         }
-        albedo = petal_col * (0.88 + 0.16 * species);
+    } else if (in.mat_type > 0.5 && in.mat_type < 1.5) {
+        // High-detail fissured wooden bark
+        let bark_tint = mix(vec3<f32>(0.86, 0.84, 0.82), vec3<f32>(1.12, 1.06, 0.98), in.tint_var);
+        albedo = in.color * tex_rgb * bark_tint;
+    } else if (in.mat_type >= 2.5) {
+        // Silver Birch iconic chalk-white peeling bark with horizontal dark lenticels!
+        let lenticel = smoothstep(0.68, 0.84, sin(in.uv_layer.y * 42.0 + sin(in.uv_layer.x * 18.0) * 2.2) * 0.5 + 0.5)
+            * smoothstep(0.35, 0.72, sin(in.uv_layer.x * 11.0 + in.uv_layer.y * 7.0) * 0.5 + 0.5);
+        let dark_base = 1.0 - smoothstep(0.0, 0.22, in.uv_layer.y);
+        let birch_col = mix(vec3<f32>(0.90, 0.89, 0.85) * (0.85 + 0.20 * tex_rgb), vec3<f32>(0.16, 0.14, 0.12), clamp(lenticel * 0.82 + dark_base * 0.75, 0.0, 0.92));
+        albedo = birch_col;
+        tex_sss = 0.0;
+    } else if (in.mat_type > 1.5) {
+        // Solid 3D botanical petals / berries / mushrooms / lupine flowers (keep authentic color!)
+        albedo = in.color * mix(vec3<f32>(0.90), vec3<f32>(1.12), in.tint_var);
+    } else {
+        // Solid 3D grass blades / reeds / agave leaves
+        let pal_lush = mix(pal.moss.rgb, pal.grass.rgb * 1.15, clamp(in.ao * 0.85, 0.0, 1.0));
+        let inst_tint = mix(vec3<f32>(0.82, 0.96, 0.88), vec3<f32>(1.16, 1.06, 0.78), in.tint_var);
+        albedo = mix(in.color, pal_lush * 1.12, 0.42) * inst_tint;
     }
 
     // Soft wrap diffuse lighting + 4K PCF shadow receiving
     let ndl_raw = dot(n, sun_dir);
     let shadow = sample_shadow_pcf(in.shadow_pos, pos.xz);
-    let wrap_diff = clamp((ndl_raw + 0.32) / 1.32, 0.0, 1.0);
-    let styl_diff = smoothstep(-0.10, 0.58, ndl_raw) * 0.65 + smoothstep(0.35, 0.92, ndl_raw) * 0.35;
-    let diff = mix(wrap_diff, styl_diff, stylize * 0.45) * shadow;
+    let wrap_diff = clamp((ndl_raw + 0.34) / 1.34, 0.0, 1.0);
+    let styl_diff = smoothstep(-0.08, 0.56, ndl_raw) * 0.64 + smoothstep(0.34, 0.92, ndl_raw) * 0.36;
+    let diff = mix(wrap_diff, styl_diff, stylize * 0.38) * shadow;
 
-    // Hemisphere ambient sky light + warm ground bounce
     let hemi = n.y * 0.5 + 0.5;
-    let sky_amb = mix(pal.shadow_tint.rgb * 0.44, pal.sky_horizon.rgb * 0.40, hemi);
-    let bounce = pal.sun_color.rgb * pal.grass.rgb * 0.10 * (1.0 - hemi);
-    let ao = clamp(in.ao, 0.32, 1.0);
+    let sky_amb = mix(pal.shadow_tint.rgb * 0.45, pal.sky_horizon.rgb * 0.42, hemi);
+    let bounce = pal.sun_color.rgb * pal.grass.rgb * 0.11 * (1.0 - hemi);
+    let ao = clamp(in.ao * tex_ao, 0.28, 1.0);
 
-    var lit = albedo * (pal.sun_color.rgb * diff * 0.95 + (sky_amb + bounce) * ao);
+    var lit = albedo * (pal.sun_color.rgb * diff * 0.96 + (sky_amb + bounce) * ao);
 
-    // Luminous Backlit Subsurface Translucency (sun shining through grass blades, ferns & leaves!)
-    if (in.mat_type < 0.5 || in.mat_type > 1.5) {
-        let back_view = pow(max(dot(view_dir, -sun_dir + n * 0.35), 0.0), 2.8);
-        let sss_tint = select(albedo * vec3<f32>(1.25, 1.35, 0.65), albedo * 1.2, in.mat_type > 1.5);
-        let sss = sss_tint * pal.sun_color.rgb * (0.14 + 0.62 * back_view) * (0.35 + 0.65 * in.ao) * shadow;
-        // Subtle sunlit leaf rim highlight
+    // Luminous Backlit Subsurface Translucency (sun shining right through crisp leaves, sakura petals & grass!)
+    if (tex_sss > 0.05 && (in.mat_type < 0.5 || (in.mat_type > 1.5 && in.mat_type < 2.5))) {
+        let back_view = pow(max(dot(view_dir, -sun_dir + n * 0.35), 0.0), 2.6);
+        let sss_boost = select(albedo * vec3<f32>(1.28, 1.35, 0.72), albedo * vec3<f32>(1.25, 1.15, 1.12), in.mat_type > 1.5);
+        let sss = sss_boost * pal.sun_color.rgb * (0.14 + 0.65 * back_view) * tex_sss * (0.38 + 0.62 * ao) * shadow;
         let ndv = max(dot(n, view_dir), 0.0);
-        let rim = pow(1.0 - ndv, 3.2) * (0.10 + 0.16 * in.flex) * shadow;
-        lit += sss + pal.sun_color.rgb * albedo * rim;
+        let rim = pow(1.0 - ndv, 3.0) * (0.10 + 0.14 * in.flex) * shadow;
+        // Subtle glossy leaf cuticle sheen!
+        let half_v = normalize(sun_dir + view_dir);
+        let leaf_spec = pow(max(dot(n, half_v), 0.0), 28.0) * 0.14 * shadow;
+        lit += sss + pal.sun_color.rgb * (albedo * rim + vec3<f32>(leaf_spec));
     }
 
     // Matching regional atmospheric aerial perspective

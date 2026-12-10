@@ -3,12 +3,12 @@ use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 use wgpu::util::DeviceExt;
 
+use crate::render::botanical_textures::synthesize_botanical_atlas;
 use crate::render::camera::Camera;
 use crate::render::flora::{
-    build_alpine_pine_mesh, build_broadleaf_tree_mesh, build_fern_shrub_mesh,
-    build_long_grass_mesh, build_wildflower_mesh, scatter_world_flora, FloraInstance,
-    FloraMeshData, FloraVertex,
+    build_all_flora_meshes, scatter_world_flora, FloraInstance, FloraMeshData, FloraVertex,
 };
+use crate::render::material_textures::synthesize_material_atlas;
 use crate::render::palette::{ColorPalette, PaletteUniform};
 use crate::sim::gpu_water::{GpuWaterSim, WaterSpring};
 use crate::voxel::generator::{RegionSelection, RegionShape};
@@ -139,6 +139,8 @@ pub struct SceneRenderer {
 
     shared_bg: wgpu::BindGroup,
     shadow_pass_bg: wgpu::BindGroup,
+    material_bg: wgpu::BindGroup,
+    botanical_bg: wgpu::BindGroup,
     water_bgl: wgpu::BindGroupLayout,
     water_bg: wgpu::BindGroup,
     tonemap_bgl: wgpu::BindGroupLayout,
@@ -168,6 +170,29 @@ pub struct SceneRenderer {
 impl SceneRenderer {
     pub fn new(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        surface_format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        world: &VoxelWorld,
+        sim: &GpuWaterSim,
+    ) -> Self {
+        let mut renderer = Self::new_without_flora(
+            device,
+            queue,
+            surface_format,
+            width,
+            height,
+            world,
+            sim,
+        );
+        renderer.rebuild_flora(device, world, 1.0);
+        renderer
+    }
+
+    pub fn new_without_flora(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         surface_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
@@ -482,20 +507,138 @@ impl SceneRenderer {
             cache: None,
         });
 
+        // Shared 2D Texture Array Bind Group Layout (used for both Terrain PBR Materials & Botanical Foliage Atlas!)
+        let tex_array_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Texture Array PBR BGL"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let mat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Material Aniso Sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
+        let bot_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Botanical Aniso Sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
+
+        let mat_atlas = synthesize_material_atlas();
+        let mat_ar_view = upload_mip_tex_array(
+            device,
+            queue,
+            "Terrain Material Albedo/Roughness",
+            mat_atlas.size,
+            &mat_atlas.albedo_rough_mips,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let mat_nha_view = upload_mip_tex_array(
+            device,
+            queue,
+            "Terrain Material Normal/Height/AO",
+            mat_atlas.size,
+            &mat_atlas.normal_height_ao_mips,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let material_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Terrain Material BG"),
+            layout: &tex_array_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&mat_ar_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&mat_nha_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&mat_sampler) },
+            ],
+        });
+
+        let bot_atlas = synthesize_botanical_atlas();
+        let bot_aa_view = upload_mip_tex_array(
+            device,
+            queue,
+            "Botanical Albedo/Alpha",
+            bot_atlas.size,
+            &bot_atlas.albedo_alpha_mips,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let bot_nsa_view = upload_mip_tex_array(
+            device,
+            queue,
+            "Botanical Normal/SSS/AO",
+            bot_atlas.size,
+            &bot_atlas.normal_sss_ao_mips,
+            wgpu::TextureFormat::Rgba8Unorm,
+        );
+        let botanical_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Botanical Atlas BG"),
+            layout: &tex_array_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&bot_aa_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bot_nsa_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&bot_sampler) },
+            ],
+        });
+
         let flora_shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Flora Shadow Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/flora_shadow.wgsl").into()),
         });
+        let flora_shadow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Flora Shadow PL"),
+            bind_group_layouts: &[&shadow_pass_bgl, &tex_array_bgl],
+            push_constant_ranges: &[],
+        });
         let flora_shadow_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Flora Shadow Pipeline"),
-            layout: Some(&shadow_pl),
+            layout: Some(&flora_shadow_pl),
             vertex: wgpu::VertexState {
                 module: &flora_shadow_shader,
                 entry_point: Some("vs_main"),
                 buffers: &[FloraVertex::desc(), FloraInstance::desc()],
                 compilation_options: Default::default(),
             },
-            fragment: None,
+            fragment: Some(wgpu::FragmentState {
+                module: &flora_shadow_shader,
+                entry_point: Some("fs_main"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 front_face: wgpu::FrontFace::Ccw,
@@ -559,13 +702,19 @@ impl SceneRenderer {
             cache: None,
         });
 
+        let terrain_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Terrain & Flora PBR PL"),
+            bind_group_layouts: &[&shared_bgl, &tex_array_bgl],
+            push_constant_ranges: &[],
+        });
+
         let terrain_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Terrain Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/terrain.wgsl").into()),
         });
         let terrain_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Terrain Pipeline"),
-            layout: Some(&sky_pl),
+            layout: Some(&terrain_pl),
             vertex: wgpu::VertexState {
                 module: &terrain_shader,
                 entry_point: Some("vs_main"),
@@ -606,7 +755,7 @@ impl SceneRenderer {
         });
         let flora_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Flora Pipeline"),
-            layout: Some(&sky_pl),
+            layout: Some(&terrain_pl),
             vertex: wgpu::VertexState {
                 module: &flora_shader,
                 entry_point: Some("vs_main"),
@@ -764,15 +913,12 @@ impl SceneRenderer {
                 cast_shadow,
             }
         };
-        let flora_layers = vec![
-            make_flora_layer(build_long_grass_mesh(), false, "Flora LongGrass"),
-            make_flora_layer(build_wildflower_mesh(), false, "Flora Wildflower"),
-            make_flora_layer(build_fern_shrub_mesh(), true, "Flora FernShrub"),
-            make_flora_layer(build_alpine_pine_mesh(), true, "Flora AlpinePine"),
-            make_flora_layer(build_broadleaf_tree_mesh(), true, "Flora BroadleafTree"),
-        ];
+        let flora_layers: Vec<GpuFloraLayer> = build_all_flora_meshes()
+            .into_iter()
+            .map(|(mesh, cast_shadow, label)| make_flora_layer(mesh, cast_shadow, label))
+            .collect();
 
-        let mut renderer = Self {
+        Self {
             surface_format,
             frame_buf,
             palette_buf,
@@ -782,6 +928,8 @@ impl SceneRenderer {
             linear_sampler,
             shared_bg,
             shadow_pass_bg,
+            material_bg,
+            botanical_bg,
             water_bgl,
             water_bg,
             tonemap_bgl,
@@ -802,21 +950,17 @@ impl SceneRenderer {
             water_outer_ib,
             water_outer_indices,
             total_triangles: 0,
-        };
-        renderer.rebuild_flora(device, world, 1.0);
-        renderer
+        }
     }
 
     pub fn rebuild_flora(&mut self, device: &wgpu::Device, world: &VoxelWorld, density: f32) {
         let scatter = scatter_world_flora(world, density);
-        let lists: [&[FloraInstance]; 5] = [
-            &scatter.long_grass,
-            &scatter.wildflowers,
-            &scatter.ferns,
-            &scatter.pines,
-            &scatter.broadleaf_trees,
-        ];
-        for (layer, insts) in self.flora_layers.iter_mut().zip(lists.iter()) {
+        self.set_custom_flora(device, &scatter.layers);
+    }
+
+    pub fn set_custom_flora(&mut self, device: &wgpu::Device, layers: &[Vec<FloraInstance>]) {
+        for (idx, layer) in self.flora_layers.iter_mut().enumerate() {
+            let insts = layers.get(idx).map(|v| v.as_slice()).unwrap_or(&[]);
             layer.inst_count = insts.len() as u32;
             if insts.is_empty() {
                 layer.inst_buf = None;
@@ -1018,6 +1162,7 @@ impl SceneRenderer {
             if visual.show_flora {
                 spass.set_pipeline(&self.flora_shadow_pipe);
                 spass.set_bind_group(0, &self.shadow_pass_bg, &[]);
+                spass.set_bind_group(1, &self.botanical_bg, &[]);
                 for layer in &self.flora_layers {
                     if layer.cast_shadow && layer.inst_count > 0 {
                         if let Some(ibuf) = &layer.inst_buf {
@@ -1065,19 +1210,21 @@ impl SceneRenderer {
             rpass.set_bind_group(0, &self.shared_bg, &[]);
             rpass.draw(0..3, 0..1);
 
-            // Stylized voxel terrain chunks
+            // Stylized voxel terrain chunks (7-layer 512x512 Dual-Scale Triplanar PBR + POM!)
             rpass.set_pipeline(&self.terrain_pipe);
             rpass.set_bind_group(0, &self.shared_bg, &[]);
+            rpass.set_bind_group(1, &self.material_bg, &[]);
             for mesh in self.chunk_meshes.iter().flatten() {
                 rpass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
                 rpass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 rpass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
 
-            // High-detail GPU-instanced 3D long grass, wildflowers, ferns & swaying trees!
+            // High-detail GPU-instanced 3D Trees & Assorted Botanical Foliage (10-layer 512x512 Botanical Atlas!)
             if visual.show_flora {
                 rpass.set_pipeline(&self.flora_pipe);
                 rpass.set_bind_group(0, &self.shared_bg, &[]);
+                rpass.set_bind_group(1, &self.botanical_bg, &[]);
                 for layer in &self.flora_layers {
                     if layer.inst_count > 0 {
                         if let Some(ibuf) = &layer.inst_buf {
@@ -1518,4 +1665,68 @@ fn build_outer_ocean_skirt(
         usage: wgpu::BufferUsages::INDEX,
     });
     (vb, ib, indices.len() as u32)
+}
+
+/// Uploads a multi-layer mipmapped 2D texture array directly to GPU VRAM
+fn upload_mip_tex_array(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    size: u32,
+    layers_mips: &[Vec<Vec<u8>>],
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureView {
+    let layer_count = layers_mips.len() as u32;
+    let mip_count = layers_mips.first().map(|m| m.len() as u32).unwrap_or(1);
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: layer_count,
+        },
+        mip_level_count: mip_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+
+    for (layer_idx, mips) in layers_mips.iter().enumerate() {
+        let mut mw = size;
+        let mut mh = size;
+        for (mip_level, data) in mips.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: mip_level as u32,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer_idx as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(mw * 4),
+                    rows_per_image: Some(mh),
+                },
+                wgpu::Extent3d {
+                    width: mw,
+                    height: mh,
+                    depth_or_array_layers: 1,
+                },
+            );
+            mw = (mw / 2).max(1);
+            mh = (mh / 2).max(1);
+        }
+    }
+
+    tex.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
 }

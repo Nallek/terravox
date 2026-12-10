@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Terravox Studio v0.7.0 — 10 Trees, 10 Assorted Foliage &amp; 512px PBR Material Showcases</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121824;
+      --panel-2: #182132;
+      --border: rgba(120, 210, 235, 0.16);
+      --text: #eaf3f8;
+      --muted: #93a7ba;
+      --accent: #38d9f0;
+      --accent-2: #2be0a6;
+      --gold: #ffcb57;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #13283c 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1220px; margin: 0 auto; padding: 0 22px; }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(11, 15, 23, 0.88);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 62px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      font-size: 1.12rem;
+      color: var(--accent);
+    }
+    .brand span { font-weight: 500; font-size: 0.78rem; color: var(--muted); letter-spacing: 0.12em; }
+    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 0.9rem; }
+    .nav-links a { color: var(--muted); font-weight: 500; }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .btn-back {
+      background: linear-gradient(135deg, #1b9bb8, #19b88e);
+      color: #061318 !important;
+      font-weight: 700 !important;
+      padding: 8px 15px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+    }
+
+    .hero { padding: 48px 0 28px; text-align: center; }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(56, 217, 240, 0.08);
+      color: var(--accent);
+      font-size: 0.78rem;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-size: clamp(1.95rem, 4.1vw, 3.1rem);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+      margin-bottom: 14px;
+      background: linear-gradient(180deg, #ffffff 30%, #9ce8f5 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .subtitle {
+      max-width: 820px;
+      margin: 0 auto 24px;
+      color: var(--muted);
+      font-size: 1.02rem;
+    }
+
+    section { padding: 48px 0 18px; }
+    .sec-head { margin-bottom: 20px; }
+    .sec-head h2 { font-size: clamp(1.45rem, 2.7vw, 2.05rem); margin-bottom: 6px; }
+    .sec-head p { color: var(--muted); max-width: 820px; }
+
+    .video-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5);
+      margin-bottom: 22px;
+    }
+    .video-card video {
+      width: 100%;
+      display: block;
+      background: #060a10;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+    }
+    .video-caption {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 13px 20px;
+      border-top: 1px solid var(--border);
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .video-caption strong { color: var(--text); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 16px;
+    }
+    .grid-5 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      transition: transform 0.18s ease, border-color 0.18s ease;
+      cursor: zoom-in;
+    }
+    .card:hover {
+      transform: translateY(-3px);
+      border-color: rgba(56, 217, 240, 0.5);
+    }
+    .card img {
+      width: 100%;
+      display: block;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+    }
+    .card-meta { padding: 12px 14px; }
+    .tag {
+      display: inline-block;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent-2);
+      margin-bottom: 3px;
+    }
+    .card-meta h3 { font-size: 0.98rem; margin-bottom: 3px; }
+    .card-meta p { font-size: 0.82rem; color: var(--muted); line-height: 1.45; }
+
+    footer {
+      margin-top: 56px;
+      padding: 26px 0 40px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 8, 14, 0.94);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 12px;
+      z-index: 200;
+      padding: 20px;
+      cursor: zoom-out;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 96vw;
+      max-height: 86vh;
+      border-radius: 12px;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.85);
+    }
+    .lightbox-cap { color: var(--text); font-weight: 600; font-size: 0.95rem; }
+
+    @media (max-width: 680px) {
+      .nav-links a:not(.btn-back) { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <div class="brand">TERRAVOX <span>BOTANICAL &amp; PBR STUDIO v0.7.0</span></div>
+      <div class="nav-links">
+        <a href="#trees">10 Trees</a>
+        <a href="#foliage">10 Foliage</a>
+        <a href="#materials">PBR Materials</a>
+        <a class="btn-back" href="index.html">&larr; Main Showcase</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="eyebrow">100% Code-Generated &bull; 512&times;512 Procedural Leaf, Bark &amp; Material Texture Arrays &bull; Zero External Assets</div>
+      <h1>10 High-Detail Trees, 10 Assorted Foliage &amp; 512px PBR Surfaces</h1>
+      <p class="subtitle">
+        Every single leaf vein, conifer needle, sakura petal, fissured bark ridge, wind-rippled sand grain, and forest soil pebble
+        below is synthesized on the fly in native Rust with Rayon in under 0.5 seconds &mdash; casting real alpha-cutout 4K dappled shadows
+        and swaying gently in the wind. Click any shot to inspect at full resolution.
+      </p>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 1: 10 DETAILED TREE SPECIES SHOWCASE                     -->
+    <!-- ================================================================ -->
+    <section id="trees">
+      <div class="sec-head">
+        <h2>Showcase 1: 10 Distinct High-Detail Procedural Trees</h2>
+        <p>
+          Multi-level recursive bark trunks &amp; limbs dressed with 3D curved alpha-cutout leaf, needle, blossom, and frond sprig clusters &mdash;
+          zero blotchy polygonal spheres, real backlit subsurface translucency, and crisp leaf shadows.
+        </p>
+      </div>
+
+      <div class="video-card">
+        <video src="media/botanical/clip_trees_showcase.mp4" autoplay loop muted playsinline controls poster="media/botanical/trees_showcase_lineup.png"></video>
+        <div class="video-caption">
+          <div><strong>10-Tree Botanical Arboretum (Animated Wind Sway)</strong> &mdash; All 10 procedural species swaying together with dappled 4K alpha-cutout shadows.</div>
+          <div><a href="media/botanical/trees_showcase_lineup.png" target="_blank">Open Full Lineup PNG</a></div>
+        </div>
+      </div>
+
+      <div class="grid-5">
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/01_english_oak.png" alt="Ancient English Oak" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 01</div>
+            <h3>Ancient English Oak</h3>
+            <p>Fluted root-flared fissured trunk, spreading limbs &amp; deeply lobed veined oak leaf sprigs.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/02_alpine_spruce.png" alt="Alpine Blue Spruce" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 02</div>
+            <h3>Alpine Blue Spruce</h3>
+            <p>12 irregular drooping conifer whorls with 220+ razor-sharp individual pine needles per spray.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/03_silver_birch.png" alt="Silver Birch" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 03</div>
+            <h3>Silver Birch</h3>
+            <p>Twin slender chalk-white black-lenticel peeling trunks &amp; shimmering serrated diamond leaves.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/04_weeping_willow.png" alt="Weeping Willow" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 04</div>
+            <h3>Weeping Willow</h3>
+            <p>Stout leaning trunk with 100+ cascading drooping curtains of slender willow leaf streamers.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/05_cherry_blossom.png" alt="Japanese Cherry Blossom" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 05</div>
+            <h3>Japanese Cherry Blossom</h3>
+            <p>Sculptural dark cherry limbs overflowing with blush-pink notched 5-petal sakura blossoms.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/06_coast_redwood.png" alt="Giant Coast Redwood" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 06</div>
+            <h3>Giant Coast Redwood</h3>
+            <p>Monumental fluted cinnamon-red fibrous trunk rising into high-altitude evergreen bough fans.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/07_coconut_palm.png" alt="Coastal Coconut Palm" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 07</div>
+            <h3>Coastal Coconut Palm</h3>
+            <p>Curved ringed trunk, 16 arching 44-leaflet pinnate palm fronds &amp; clustered brown coconuts.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/08_japanese_maple.png" alt="Autumn Japanese Maple" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 08</div>
+            <h3>Autumn Japanese Maple</h3>
+            <p>Multi-stemmed sculptural trunk dressed in fiery scarlet, vermilion &amp; amber 7-lobed maple leaves.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/09_mediterranean_cypress.png" alt="Mediterranean Cypress" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 09</div>
+            <h3>Mediterranean Cypress</h3>
+            <p>Tall slender flame-shaped column of tightly packed upward-swept aromatic cypress sprays.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/trees/10_highland_twisted_pine.png" alt="Highland Twisted Pine" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Tree 10</div>
+            <h3>Highland Twisted Pine</h3>
+            <p>Wind-sculpted gnarled krummholz bonsai cliff pine with asymmetric horizontal needle pads.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 2: 10 ASSORTED FOLIAGE & GROUND-COVER SHOWCASE           -->
+    <!-- ================================================================ -->
+    <section id="foliage">
+      <div class="sec-head">
+        <h2>Showcase 2: 10 High-Detail Assorted Foliage &amp; Ground Cover</h2>
+        <p>
+          Macro botanical variety engineered to blanket meadows, woodland understories, riverbanks, sandy dunes, and rocky highlands &mdash;
+          all instanced on the GPU and gently swaying with the wind.
+        </p>
+      </div>
+
+      <div class="video-card">
+        <video src="media/botanical/clip_foliage_showcase.mp4" autoplay loop muted playsinline controls poster="media/botanical/foliage_showcase_lineup.png"></video>
+        <div class="video-caption">
+          <div><strong>10-Species Assorted Foliage Garden (Animated Wind Sway)</strong> &mdash; Long grasses, lacy ferns, wildflowers, berry shrubs, cattails, lavender &amp; woodland mushrooms.</div>
+          <div><a href="media/botanical/foliage_showcase_lineup.png" target="_blank">Open Full Garden Lineup PNG</a></div>
+        </div>
+      </div>
+
+      <div class="grid-5">
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/01_tall_meadow_grass.png" alt="Tall Meadow Grass & Seed Plumes" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 01</div>
+            <h3>Tall Meadow Grass</h3>
+            <p>22 curved V-folded 3D grass blades topped with tall golden-wheat seed-plume stalks.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/02_woodland_lady_fern.png" alt="Woodland Lady Fern" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 02</div>
+            <h3>Woodland Lady Fern</h3>
+            <p>16 arching doubly-pinnate serrated alpha-cutout fern fronds radiating in a lush rosette.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/03_wildflower_bouquet.png" alt="Wildflower & Lupine Bouquet" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 03</div>
+            <h3>Wildflowers &amp; Lupines</h3>
+            <p>Tiered violet lupine flower spires paired with 6-petal daisies, buttercups &amp; coral poppies.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/04_forest_berry_bush.png" alt="Forest Berry Shrub" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 04</div>
+            <h3>Forest Berry Shrub</h3>
+            <p>Multi-branched woody shrub bursting with serrated foliage &amp; glossy red woodland berries.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/05_river_cattails_reeds.png" alt="Riverbank Cattails & Reeds" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 05</div>
+            <h3>Cattails &amp; River Reeds</h3>
+            <p>Tall arching emerald sword blades &amp; velvety chocolate-brown cylindrical cattail spikes.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/06_broadleaf_hostas.png" alt="Broadleaf Forest Hostas" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 06</div>
+            <h3>Broadleaf Hostas</h3>
+            <p>Sculptural shaded woodland rosette of 14 glossy, deeply ribbed curving broad leaves.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/07_coastal_dune_oats.png" alt="Coastal Sea Oats & Dune Grass" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 07</div>
+            <h3>Coastal Sea Oats</h3>
+            <p>Wind-swept olive-gold arching dune grass tufts framing sandy beaches &amp; coastal ridges.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/08_alpine_lavender.png" alt="Alpine Flowering Lavender" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 08</div>
+            <h3>Alpine Lavender</h3>
+            <p>Aromatic silver-green woody stems crowned with 18 fragrant violet-purple flower spikes.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/09_forest_mushrooms.png" alt="Forest Floor Mushrooms & Moss" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 09</div>
+            <h3>Forest Mushrooms &amp; Log</h3>
+            <p>Crimson toadstools &amp; golden chanterelles with sculpted gills nestled beside a mossy fallen log.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/foliage/10_highland_agave.png" alt="Highland Succulent Agave" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">Foliage 10</div>
+            <h3>Highland Succulent Agave</h3>
+            <p>20 thick, V-channeled fleshy blue-green coastal &amp; canyon rosette succulent blades.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- SECTION 3: 512px PROCEDURAL PBR GROUND MATERIALS MACRO SHOWCASE  -->
+    <!-- ================================================================ -->
+    <section id="materials">
+      <div class="sec-head">
+        <h2>Close-Up 512&times;512 Procedural PBR Ground Materials</h2>
+        <p>
+          Synthesized seamlessly on CPU with Rayon in ~0.4s with full mipmaps, 16&times; anisotropic filtering, dual-scale
+          anti-tiling triplanar projection, hardware-textured 8-step POM, micro-self-shadowing &amp; GGX microfacet specular.
+        </p>
+      </div>
+
+      <div class="grid-2">
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/materials/mat_sand_ripples.png" alt="PBR Wind-Rippled Coastal Sand & Pebbles" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">PBR Material &bull; Sand</div>
+            <h3>Asymmetric Wind-Rippled Sand &amp; Pebbles</h3>
+            <p>Eolian windward/leeward sand ripples, pixel-level quartz &amp; shell grains, sunlit micro-sparkle, and scattered smooth beach pebbles.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/materials/mat_cliff_rock.png" alt="PBR Fractured Alpine Granite Cliff" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">PBR Material &bull; Rock</div>
+            <h3>Stratified Granite &amp; Fractured Cliff Rock</h3>
+            <p>Horizontal sedimentary bedding planes, ridged mineral crags, warm-to-cool iron/feldspar veining &amp; deep crevice cavity AO.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/materials/mat_forest_soil.png" alt="PBR Rich Forest Soil, Humus & River Gravel" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">PBR Material &bull; Soil / Loam</div>
+            <h3>Rich Forest Loam, Humus &amp; Gravel</h3>
+            <p>Crumbly dark organic soil clods, warm ochre clay patches, fine rootlet flecks &amp; embedded multi-tinted river gravel stones.</p>
+          </div>
+        </div>
+        <div class="card" onclick="openLightbox(this)">
+          <img src="media/botanical/materials/mat_snow_sastrugi.png" alt="PBR Wind-Carved Snow Sastrugi & Frost" loading="lazy" />
+          <div class="card-meta">
+            <div class="tag">PBR Material &bull; Snow</div>
+            <h3>Wind-Carved Snow Sastrugi &amp; Ice Glint</h3>
+            <p>Asymmetric drifted snow ridges, cool glacial shadow troughs, granular frost normals &amp; sparkling ice-crystal GGX roughness.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      Terravox Studio v0.7.0 &bull; 100% Procedural Rust &amp; wgpu &bull;
+      <a href="index.html">Main World Showcase</a> &bull;
+      <a href="https://github.com/Nallek/terravox">github.com/Nallek/terravox</a>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" onclick="this.classList.remove('open')">
+    <img id="lightbox-img" src="" alt="Expanded view" />
+    <div class="lightbox-cap" id="lightbox-cap"></div>
+  </div>
+
+  <script>
+    function openLightbox(card) {
+      const img = card.querySelector('img');
+      const title = card.querySelector('h3');
+      if (!img) return;
+      document.getElementById('lightbox-img').src = img.src;
+      document.getElementById('lightbox-cap').textContent = title ? title.textContent : img.alt;
+      document.getElementById('lightbox').classList.add('open');
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') document.getElementById('lightbox').classList.remove('open');
+    });
+  </script>
+</body>
+</html>

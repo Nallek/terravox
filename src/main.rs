@@ -59,6 +59,17 @@ fn main() {
         }
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--record-botanical-showcase") {
+        let out_dir = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("botanical_out"));
+        if let Err(e) = run_botanical_showcase(&out_dir) {
+            eprintln!("Botanical showcase failed: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let event_loop = EventLoop::new().expect("Failed to create winit event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -110,27 +121,18 @@ struct StudioEngine {
     frames_since_voxel_sync: u32,
 }
 
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 impl StudioEngine {
-    fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        surface_format: wgpu::TextureFormat,
+    fn from_loaded(
+        resolution: WorldResolution,
+        world: VoxelWorld,
+        world_gen: WorldGenParams,
+        sim: GpuWaterSim,
+        renderer: SceneRenderer,
         width: u32,
         height: u32,
     ) -> Self {
-        let resolution = WorldResolution::Region384;
-        let mut world = VoxelWorld::new(resolution);
-        let world_gen = WorldGenParams::default();
-        generate_world(&mut world, &world_gen);
-
-        let mut sim = GpuWaterSim::new(device, world.size_x as u32, world.size_z as u32);
-        sim.upload_from_world(queue, &world, true);
-
-        let mut renderer =
-            SceneRenderer::new(device, surface_format, width, height, &world, &sim);
-        let initial_meshes = mesh_dirty_chunks(&mut world);
-        renderer.upload_chunk_meshes(device, &initial_meshes);
-
         let aspect = (width as f32) / (height.max(1) as f32);
         let mut camera = Camera::new(world.center_world(), aspect);
         camera.yaw = 0.42;
@@ -138,7 +140,11 @@ impl StudioEngine {
         camera.distance = 295.0;
 
         let mut region = RegionSelection::default();
-        region.center = Vec3::new(world.size_x as f32 * 0.52, world.sea_level, world.size_z as f32 * 0.48);
+        region.center = Vec3::new(
+            world.size_x as f32 * 0.52,
+            world.sea_level,
+            world.size_z as f32 * 0.48,
+        );
         region.radius_x = 54.0;
         region.radius_z = 54.0;
         region.active = true;
@@ -853,9 +859,293 @@ impl StudioEngine {
     }
 }
 
+struct StartupLoader {
+    stage: usize,
+    /// Render the stage label for 1 frame before blocking on its work so the user always sees live progress!
+    presented_stage: bool,
+    gpu_name: String,
+    start_time: Instant,
+    resolution: WorldResolution,
+    world: Option<VoxelWorld>,
+    world_gen: WorldGenParams,
+    initial_meshes: Vec<crate::voxel::mesher::ChunkMeshData>,
+    sim: Option<GpuWaterSim>,
+    renderer: Option<SceneRenderer>,
+}
+
+impl StartupLoader {
+    fn new(gpu_name: String) -> Self {
+        Self {
+            stage: 0,
+            presented_stage: false,
+            gpu_name,
+            start_time: Instant::now(),
+            resolution: WorldResolution::Region384,
+            world: None,
+            world_gen: WorldGenParams::default(),
+            initial_meshes: Vec::new(),
+            sim: None,
+            renderer: None,
+        }
+    }
+
+    fn stage_info(&self) -> (f32, &'static str) {
+        match self.stage {
+            0 => (0.14, "Generating 16.5M-voxel regional world (384×112×384)..."),
+            1 => (0.34, "Meshing smooth Surface Nets chunks (Rayon parallel)..."),
+            2 => (0.52, "Compiling GPU shallow-water, hydraulic & wind compute shaders..."),
+            3 => (0.72, "Synthesizing 512px PBR Material & Botanical Leaf Texture Arrays..."),
+            4 => (0.90, "Scattering 100k+ swaying 3D grass, wildflowers & 10-species forests..."),
+            _ => (1.00, "Launching Terravox Studio..."),
+        }
+    }
+
+    fn render_loading_screen(&self, gpu: &mut GpuState) {
+        let frame = match gpu.surface.get_current_texture() {
+            Ok(f) => f,
+            Err(_) => {
+                gpu.surface.configure(&gpu.device, &gpu.config);
+                return;
+            }
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let (progress, label) = self.stage_info();
+        let elapsed = self.start_time.elapsed().as_secs_f32();
+        let raw_input = gpu.egui_winit.take_egui_input(&gpu.window);
+
+        let full_output = gpu.egui_ctx.run(raw_input, |ctx| {
+            let mut style = (*ctx.style()).clone();
+            style.visuals = egui::Visuals::dark();
+            ctx.set_style(style);
+
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(10, 14, 22)))
+                .show(ctx, |ui| {
+                    let avail = ui.available_size();
+                    ui.add_space((avail.y * 0.28).max(40.0));
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("TERRAVOX STUDIO")
+                                .strong()
+                                .size(34.0)
+                                .color(egui::Color32::from_rgb(76, 226, 244)),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Version {}  •  {}",
+                                APP_VERSION, self.gpu_name
+                            ))
+                            .size(13.0)
+                            .color(egui::Color32::from_rgb(148, 168, 188)),
+                        );
+
+                        ui.add_space(28.0);
+                        egui::Frame::NONE
+                            .fill(egui::Color32::from_rgb(18, 25, 38))
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                egui::Color32::from_rgba_unmultiplied(76, 226, 244, 55),
+                            ))
+                            .corner_radius(egui::CornerRadius::same(12))
+                            .inner_margin(egui::Margin::same(22))
+                            .show(ui, |ui| {
+                                ui.set_width(500.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(label)
+                                            .size(13.5)
+                                            .color(egui::Color32::from_rgb(232, 242, 248)),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{:.0}%",
+                                                    progress * 100.0
+                                                ))
+                                                .strong()
+                                                .size(13.5)
+                                                .color(egui::Color32::from_rgb(76, 226, 244)),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.add_space(10.0);
+                                ui.add(
+                                    egui::ProgressBar::new(progress)
+                                        .desired_width(500.0)
+                                        .desired_height(12.0)
+                                        .fill(egui::Color32::from_rgb(38, 198, 222))
+                                        .animate(true),
+                                );
+
+                                ui.add_space(14.0);
+                                let steps = [
+                                    "1. Generate 384×112×384 3D Voxel SDF Region",
+                                    "2. Mesh Smooth Surface Nets Chunks",
+                                    "3. Compile GPU Water, Hydraulic & Wind Compute Pipelines",
+                                    "4. Synthesize 512px PBR Materials, Botanical Sprigs & Shaders",
+                                    "5. Scatter 100k+ Swaying Grass, Foliage & 10-Species Forests",
+                                ];
+                                for (idx, text) in steps.iter().enumerate() {
+                                    let (prefix, col) = if idx < self.stage {
+                                        ("[OK]", egui::Color32::from_rgb(80, 232, 162))
+                                    } else if idx == self.stage {
+                                        ("[..]", egui::Color32::from_rgb(76, 226, 244))
+                                    } else {
+                                        ("[  ]", egui::Color32::from_rgb(95, 110, 128))
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(prefix).monospace().size(12.0).color(col),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(*text).size(12.0).color(col),
+                                        );
+                                    });
+                                }
+
+                                ui.add_space(10.0);
+                                ui.label(
+                                    egui::RichText::new(format!("Elapsed: {:.1}s", elapsed))
+                                        .size(11.5)
+                                        .color(egui::Color32::from_rgb(115, 132, 150)),
+                                );
+                            });
+                    });
+                });
+        });
+
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Loading Screen Encoder"),
+            });
+        let tris = gpu
+            .egui_ctx
+            .tessellate(full_output.shapes, full_output.pixels_per_point);
+        let screen_desc = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [gpu.config.width, gpu.config.height],
+            pixels_per_point: full_output.pixels_per_point,
+        };
+        for (id, img_delta) in &full_output.textures_delta.set {
+            gpu.egui_renderer
+                .update_texture(&gpu.device, &gpu.queue, *id, img_delta);
+        }
+        gpu.egui_renderer
+            .update_buffers(&gpu.device, &gpu.queue, &mut encoder, &tris, &screen_desc);
+        {
+            let rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Loading Screen Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.04,
+                            g: 0.055,
+                            b: 0.086,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            let mut rpass_static = rpass.forget_lifetime();
+            gpu.egui_renderer
+                .render(&mut rpass_static, &tris, &screen_desc);
+        }
+        for id in &full_output.textures_delta.free {
+            gpu.egui_renderer.free_texture(id);
+        }
+        gpu.queue.submit(Some(encoder.finish()));
+        frame.present();
+    }
+
+    fn advance(&mut self, gpu: &GpuState) -> Option<StudioEngine> {
+        match self.stage {
+            0 => {
+                let mut world = VoxelWorld::new(self.resolution);
+                generate_world(&mut world, &self.world_gen);
+                self.world = Some(world);
+                self.stage = 1;
+                self.presented_stage = false;
+                None
+            }
+            1 => {
+                if let Some(world) = self.world.as_mut() {
+                    self.initial_meshes = mesh_dirty_chunks(world);
+                }
+                self.stage = 2;
+                self.presented_stage = false;
+                None
+            }
+            2 => {
+                let world = self.world.as_ref().unwrap();
+                let mut sim = GpuWaterSim::new(&gpu.device, world.size_x as u32, world.size_z as u32);
+                sim.upload_from_world(&gpu.queue, world, true);
+                self.sim = Some(sim);
+                self.stage = 3;
+                self.presented_stage = false;
+                None
+            }
+            3 => {
+                let world = self.world.as_ref().unwrap();
+                let sim = self.sim.as_ref().unwrap();
+                let mut renderer = SceneRenderer::new_without_flora(
+                    &gpu.device,
+                    &gpu.queue,
+                    gpu.config.format,
+                    gpu.config.width,
+                    gpu.config.height,
+                    world,
+                    sim,
+                );
+                renderer.upload_chunk_meshes(&gpu.device, &self.initial_meshes);
+                self.initial_meshes.clear();
+                self.renderer = Some(renderer);
+                self.stage = 4;
+                self.presented_stage = false;
+                None
+            }
+            4 => {
+                let world = self.world.take().unwrap();
+                let sim = self.sim.take().unwrap();
+                let mut renderer = self.renderer.take().unwrap();
+                renderer.rebuild_flora(&gpu.device, &world, 1.0);
+                self.stage = 5;
+                log::info!(
+                    "Terravox Studio v{} loaded in {:.2}s",
+                    APP_VERSION,
+                    self.start_time.elapsed().as_secs_f32()
+                );
+                Some(StudioEngine::from_loaded(
+                    self.resolution,
+                    world,
+                    self.world_gen.clone(),
+                    sim,
+                    renderer,
+                    gpu.config.width,
+                    gpu.config.height,
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct TerravoxApp {
     gpu: Option<GpuState>,
+    loader: Option<StartupLoader>,
     engine: Option<StudioEngine>,
 }
 
@@ -864,8 +1154,12 @@ impl ApplicationHandler for TerravoxApp {
         if self.gpu.is_some() {
             return;
         }
+        let title = format!(
+            "Terravox Studio v{} — Procedural Voxel Terrain, Water & 3D Flora",
+            APP_VERSION
+        );
         let attrs = Window::default_attributes()
-            .with_title("Terravox Studio — Procedural Voxel Terrain & GPU Water")
+            .with_title(title)
             .with_inner_size(PhysicalSize::new(1480, 900));
         let window = Arc::new(
             event_loop
@@ -887,7 +1181,8 @@ impl ApplicationHandler for TerravoxApp {
         }))
         .expect("Failed to find GPU adapter");
 
-        log::info!("Using GPU: {:?}", adapter.get_info().name);
+        let gpu_name = adapter.get_info().name.clone();
+        log::info!("Using GPU: {:?}", gpu_name);
 
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
@@ -932,8 +1227,6 @@ impl ApplicationHandler for TerravoxApp {
         );
         let egui_renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
 
-        let engine = StudioEngine::new(&device, &queue, format, config.width, config.height);
-
         self.gpu = Some(GpuState {
             window,
             surface,
@@ -944,11 +1237,50 @@ impl ApplicationHandler for TerravoxApp {
             egui_winit,
             egui_renderer,
         });
-        self.engine = Some(engine);
+        self.loader = Some(StartupLoader::new(gpu_name));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let (Some(gpu), Some(engine)) = (self.gpu.as_mut(), self.engine.as_mut()) else {
+        let Some(gpu) = self.gpu.as_mut() else {
+            return;
+        };
+
+        // While loading, keep window responsive, handle resize/close, and render live progress screen!
+        if self.engine.is_none() {
+            match event {
+                WindowEvent::CloseRequested => {
+                    event_loop.exit();
+                }
+                WindowEvent::Resized(new_size) => {
+                    if new_size.width > 0 && new_size.height > 0 {
+                        gpu.config.width = new_size.width;
+                        gpu.config.height = new_size.height;
+                        gpu.surface.configure(&gpu.device, &gpu.config);
+                    }
+                }
+                WindowEvent::RedrawRequested => {
+                    if let Some(loader) = self.loader.as_mut() {
+                        if !loader.presented_stage {
+                            loader.render_loading_screen(gpu);
+                            loader.presented_stage = true;
+                        } else {
+                            if let Some(engine) = loader.advance(gpu) {
+                                self.engine = Some(engine);
+                                self.loader = None;
+                            } else {
+                                loader.render_loading_screen(gpu);
+                                loader.presented_stage = true;
+                            }
+                        }
+                        gpu.window.request_redraw();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        let Some(engine) = self.engine.as_mut() else {
             return;
         };
 
@@ -1142,7 +1474,7 @@ fn run_headless_verification(out_dir: &PathBuf) -> Result<(), String> {
     let mut sim = GpuWaterSim::new(&device, world.size_x as u32, world.size_z as u32);
     sim.upload_from_world(&queue, &world, true);
 
-    let mut renderer = SceneRenderer::new(&device, format, width, height, &world, &sim);
+    let mut renderer = SceneRenderer::new(&device, &queue, format, width, height, &world, &sim);
     let t1 = Instant::now();
     let meshes = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &meshes);
@@ -1402,7 +1734,7 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
     let mut sim = GpuWaterSim::new(&device, world.size_x as u32, world.size_z as u32);
     sim.upload_from_world(&queue, &world, true);
 
-    let mut renderer = SceneRenderer::new(&device, format, width, height, &world, &sim);
+    let mut renderer = SceneRenderer::new(&device, &queue, format, width, height, &world, &sim);
     let t1 = Instant::now();
     let meshes = mesh_dirty_chunks(&mut world);
     renderer.upload_chunk_meshes(&device, &meshes);
@@ -1859,5 +2191,307 @@ fn run_showcase_capture(out_dir: &PathBuf) -> Result<(), String> {
         stats.file_bytes as f32 / (1024.0 * 1024.0)
     );
 
+    Ok(())
+}
+
+/// Dedicated High-Detail Botanical & PBR Material Showcase Renderer:
+/// 1. 10-Tree High-Detail Arboretum (full lineup + 10 individual portraits + 90-frame wind-sway clip)
+/// 2. 10-Foliage Assorted Ground-Cover Garden (full lineup + 10 macro close-ups + 90-frame sway clip)
+/// 3. 4 Close-Up PBR Material Realism Macro Shots (Sand, Fractured Cliff Rock, Forest Soil, Snow/Moss)
+fn run_botanical_showcase(out_dir: &PathBuf) -> Result<(), String> {
+    use crate::render::flora::{FloraInstance, FoliageSpecies, TreeSpecies, TOTAL_FLORA_LAYERS};
+    use crate::voxel::world::VoxelMat;
+
+    let trees_dir = out_dir.join("trees");
+    let foliage_dir = out_dir.join("foliage");
+    let mats_dir = out_dir.join("materials");
+    let frames_trees = out_dir.join("frames_trees");
+    let frames_foliage = out_dir.join("frames_foliage");
+    for d in [&trees_dir, &foliage_dir, &mats_dir, &frames_trees, &frames_foliage] {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+
+    let width = 1280u32;
+    let height = 720u32;
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12),
+        ..Default::default()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+    }))
+    .ok_or_else(|| "No GPU adapter found".to_string())?;
+    let (device, queue) = pollster::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            label: Some("Botanical Showcase Device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: Default::default(),
+        },
+        None,
+    ))
+    .map_err(|e| e.to_string())?;
+
+    let t_start = Instant::now();
+    // Build a sunlit, gently undulating botanical terrace world (Fast256) with dedicated material zones!
+    let mut world = VoxelWorld::new(WorldResolution::Fast256);
+    world.sea_level = 16.0;
+    world.snow_line = 78.0;
+    world.detail = 1.0;
+
+    let sx = world.size_x;
+    let sy = world.size_y;
+    let sz = world.size_z;
+    for z in 0..sz {
+        for x in 0..sx {
+            let dx = x as f32 - 128.0;
+            let dz = z as f32 - 128.0;
+            // Smooth elevated botanical meadow plateau (y ~ 26) with gentle distant scenic backdrop hills!
+            let back_hill = ((-((dz + 72.0) * 0.032).powi(2)).exp())
+                * (18.0 + 9.0 * (dx * 0.06).sin().abs() + 6.0 * (dx * 0.11 + 1.2).cos());
+            let gentle = 0.65 * (dx * 0.045).sin() * (dz * 0.045).cos();
+            let dist_edge = (dx * dx + dz * dz).sqrt();
+            let island_drop = ((dist_edge - 96.0) * 0.45).max(0.0);
+            let h = (26.0 + gentle + back_hill - island_drop).clamp(6.0, 84.0);
+            let i2 = world.idx_2d(x, z);
+            world.surface_height[i2] = h;
+            world.wetness[i2] = if h < world.sea_level + 2.2 { 0.85 } else { 0.0 };
+            for y in 0..sy {
+                let sdf = (y as f32 - h).clamp(-6.0, 6.0);
+                world.set_sdf(x, y, z, sdf);
+                world.set_mat(x, y, z, VoxelMat::Auto);
+            }
+        }
+    }
+
+    // Paint 4 dedicated sculpted material showcase pads at z=172 for close-up PBR Sand, Rock, Forest Soil & Snow/Basalt!
+    let mat_pads: [(f32, f32, VoxelMat); 4] = [
+        (78.0, 174.0, VoxelMat::Sand),
+        (112.0, 174.0, VoxelMat::Rock),
+        (146.0, 174.0, VoxelMat::Dirt),
+        (180.0, 174.0, VoxelMat::Snow),
+    ];
+    for &(px, pz, mat) in &mat_pads {
+        for z in ((pz - 14.0) as usize)..=((pz + 14.0) as usize) {
+            for x in ((px - 14.0) as usize)..=((px + 14.0) as usize) {
+                let r = ((x as f32 - px).powi(2) + (z as f32 - pz).powi(2)).sqrt();
+                if r < 13.5 {
+                    let bump = if mat == VoxelMat::Rock {
+                        ((1.0 - r / 13.5).max(0.0)).powf(1.3) * 7.5
+                            + (x as f32 * 0.35).sin() * (z as f32 * 0.35).cos() * 1.1
+                    } else {
+                        ((1.0 - r / 13.5).max(0.0)).powf(1.5) * 2.4
+                            + (x as f32 * 0.25).sin() * 0.45
+                    };
+                    let i2 = world.idx_2d(x, z);
+                    let nh = 26.0 + bump;
+                    world.surface_height[i2] = nh;
+                    if mat == VoxelMat::Sand && z > (pz + 3.0) as usize {
+                        world.wetness[i2] = ((z as f32 - pz - 3.0) / 10.0).clamp(0.0, 0.75);
+                    }
+                    for y in 20..42 {
+                        world.set_sdf(x, y, z, (y as f32 - nh).clamp(-6.0, 6.0));
+                        world.set_mat(x, y, z, mat);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut sim = GpuWaterSim::new(&device, world.size_x as u32, world.size_z as u32);
+    sim.upload_from_world(&queue, &world, true);
+
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = SceneRenderer::new_without_flora(&device, &queue, format, width, height, &world, &sim);
+    let meshes = mesh_dirty_chunks(&mut world);
+    renderer.upload_chunk_meshes(&device, &meshes);
+    println!(
+        "Botanical Showcase Studio (with 512px PBR Material & Botanical Atlases) initialized in {:.2}s!",
+        t_start.elapsed().as_secs_f32()
+    );
+
+    let mut visual = VisualParams::default();
+    visual.detail = 1.0;
+    visual.sun_azimuth_deg = 48.0;
+    visual.sun_elevation_deg = 28.0;
+    visual.fog_density = 0.00045;
+    visual.show_flora = true;
+
+    let mut region = RegionSelection::default();
+    region.active = false;
+    let aspect = width as f32 / height as f32;
+
+    // =========================================================================
+    // PART 1: 4 ULTRA CLOSE-UP PBR MATERIAL REALISM SHOTS (Sand, Rock, Soil, Snow)
+    // =========================================================================
+    let empty_flora: Vec<Vec<FloraInstance>> = (0..TOTAL_FLORA_LAYERS).map(|_| Vec::new()).collect();
+    renderer.set_custom_flora(&device, &empty_flora);
+    let mat_names = ["mat_sand_ripples.png", "mat_cliff_rock.png", "mat_forest_soil.png", "mat_snow_sastrugi.png"];
+    for (idx, &(px, pz, mat)) in mat_pads.iter().enumerate() {
+        let h_c = world.sample_2d_bilinear(&world.surface_height, px, pz);
+        let mut cam = Camera::new(Vec3::new(px, h_c - 0.5, pz), aspect);
+        cam.yaw = 0.35;
+        cam.pitch = if mat == VoxelMat::Rock { 0.38 } else { 0.56 };
+        cam.distance = if mat == VoxelMat::Rock { 15.0 } else { 11.5 };
+        renderer.render_to_png(&device, &queue, &mats_dir.join(mat_names[idx]), &cam, &world, &visual, &region, &[], 1.5)?;
+    }
+    println!("Rendered 4 close-up 512px PBR material realism shots!");
+
+    // =========================================================================
+    // PART 2: 10 HIGH-DETAIL PROCEDURAL TREE SPECIES SHOWCASE!
+    // =========================================================================
+    // Place all 10 species in 2 clean sunlit amphitheater rows (5 front, 5 staggered back) + subtle grass tufts around roots
+    let mut tree_layers: Vec<Vec<FloraInstance>> = (0..TOTAL_FLORA_LAYERS).map(|_| Vec::new()).collect();
+    let mut tree_positions = Vec::with_capacity(10);
+    for (i, sp) in TreeSpecies::ALL.iter().enumerate() {
+        let row = i / 5;
+        let col = i % 5;
+        let tx = 88.0 + col as f32 * 20.0 + if row == 1 { 4.5 } else { 0.0 };
+        let tz = 114.0 + row as f32 * 22.0;
+        let ty = world.sample_2d_bilinear(&world.surface_height, tx, tz);
+        tree_positions.push((tx, ty, tz, *sp));
+        let sc = if *sp == TreeSpecies::CoastRedwood { 0.88 } else { 1.05 };
+        tree_layers[10 + *sp as usize].push(FloraInstance {
+            pos_scale: [tx, ty - 0.25, tz, sc],
+            rot_tint_kind: [0.35 + i as f32 * 0.42, 0.50, 1.0, 900.0],
+        });
+        // Add a gentle ring of meadow grass around each tree base for grounded realism
+        for g in 0..14u32 {
+            let a = (g as f32 / 14.0) * std::f32::consts::TAU;
+            let rad = 1.6 + (g % 3) as f32 * 1.1;
+            let gx = tx + a.cos() * rad;
+            let gz = tz + a.sin() * rad;
+            let gy = world.sample_2d_bilinear(&world.surface_height, gx, gz);
+            tree_layers[FoliageSpecies::TallMeadowGrass as usize].push(FloraInstance {
+                pos_scale: [gx, gy - 0.06, gz, 0.72 + (g % 4) as f32 * 0.10],
+                rot_tint_kind: [a, (g as f32) / 14.0, 0.75, 220.0],
+            });
+        }
+    }
+    renderer.set_custom_flora(&device, &tree_layers);
+
+    // Grand 10-Tree Botanical Arboretum Lineup Panorama (all 10 species framed with breathing room!)
+    let mut cam_trees = Camera::new(Vec3::new(131.5, 31.5, 125.0), aspect);
+    cam_trees.yaw = 0.02;
+    cam_trees.pitch = 0.22;
+    cam_trees.distance = 80.0;
+    renderer.render_to_png(&device, &queue, &out_dir.join("trees_showcase_lineup.png"), &cam_trees, &world, &visual, &region, &[], 2.0)?;
+
+    // 10 Individual Studio Portraits (one crisp close-up for EVERY tree species!)
+    for &(tx, ty, tz, sp) in &tree_positions {
+        let (target_h, dist) = match sp {
+            TreeSpecies::CoastRedwood => (7.8, 22.0),
+            TreeSpecies::AlpineSpruce | TreeSpecies::MediterraneanCypress => (6.0, 18.0),
+            TreeSpecies::SilverBirch | TreeSpecies::CoconutPalm => (5.2, 16.5),
+            TreeSpecies::JapaneseMaple | TreeSpecies::HighlandTwistedPine => (3.5, 13.5),
+            _ => (4.6, 16.0),
+        };
+        // Isolate the single hero tree so background trees don't clutter its silhouette!
+        let mut solo_layers: Vec<Vec<FloraInstance>> = (0..TOTAL_FLORA_LAYERS).map(|_| Vec::new()).collect();
+        solo_layers[10 + sp as usize].push(FloraInstance {
+            pos_scale: [tx, ty - 0.25, tz, 1.0],
+            rot_tint_kind: [0.35, 0.50, 1.0, 900.0],
+        });
+        for g in 0..22u32 {
+            let a = (g as f32 / 22.0) * std::f32::consts::TAU;
+            let rad = 1.4 + (g % 4) as f32 * 0.85;
+            let gx = tx + a.cos() * rad;
+            let gz = tz + a.sin() * rad;
+            let gy = world.sample_2d_bilinear(&world.surface_height, gx, gz);
+            solo_layers[FoliageSpecies::TallMeadowGrass as usize].push(FloraInstance {
+                pos_scale: [gx, gy - 0.06, gz, 0.68 + (g % 3) as f32 * 0.12],
+                rot_tint_kind: [a, (g as f32) / 22.0, 0.70, 220.0],
+            });
+        }
+        renderer.set_custom_flora(&device, &solo_layers);
+
+        let mut c_solo = Camera::new(Vec3::new(tx, ty + target_h, tz), aspect);
+        c_solo.yaw = 0.26;
+        c_solo.pitch = 0.14;
+        c_solo.distance = dist;
+        renderer.render_to_png(&device, &queue, &trees_dir.join(format!("{}.png", sp.slug())), &c_solo, &world, &visual, &region, &[], 2.2)?;
+    }
+    println!("Rendered 10 individual tree portraits + arboretum lineup!");
+
+    // 90-Frame Animated Wind-Sway Arboretum Flyby Clip (all 10 trees swaying together!)
+    renderer.set_custom_flora(&device, &tree_layers);
+    for f in 0..90u32 {
+        let t = f as f32 / 90.0;
+        let mut cf = cam_trees.clone();
+        cf.yaw = -0.34 + t * 0.68;
+        cf.pitch = 0.20 + (t * std::f32::consts::PI).sin() * 0.06;
+        cf.distance = 66.0 - (t * std::f32::consts::PI).sin() * 12.0;
+        renderer.render_to_png(&device, &queue, &frames_trees.join(format!("frame_{:04}.png", f)), &cf, &world, &visual, &region, &[], f as f32 * 0.05)?;
+    }
+
+    // =========================================================================
+    // PART 3: 10 HIGH-DETAIL ASSORTED FOLIAGE & GROUND-COVER SHOWCASE!
+    // =========================================================================
+    let mut fol_layers: Vec<Vec<FloraInstance>> = (0..TOTAL_FLORA_LAYERS).map(|_| Vec::new()).collect();
+    let mut fol_positions = Vec::with_capacity(10);
+    for (i, sp) in FoliageSpecies::ALL.iter().enumerate() {
+        let row = i / 5;
+        let col = i % 5;
+        let fx = 114.0 + col as f32 * 7.2 + if row == 1 { 1.8 } else { 0.0 };
+        let fz = 122.0 + row as f32 * 7.5;
+        let fy = world.sample_2d_bilinear(&world.surface_height, fx, fz);
+        fol_positions.push((fx, fy, fz, *sp));
+        // Arrange a natural 5-plant cluster per foliage species!
+        let offsets = [(0.0f32, 0.0f32, 1.15f32), (1.05, 0.45, 0.92), (-0.95, 0.65, 0.88), (0.55, -0.95, 0.95), (-0.75, -0.70, 0.85)];
+        for (oi, &(ox, oz, sc)) in offsets.iter().enumerate() {
+            let px = fx + ox;
+            let pz = fz + oz;
+            let py = world.sample_2d_bilinear(&world.surface_height, px, pz);
+            fol_layers[*sp as usize].push(FloraInstance {
+                pos_scale: [px, py - 0.05, pz, sc],
+                rot_tint_kind: [oi as f32 * 1.25 + i as f32 * 0.4, (oi as f32) * 0.22, 1.0, 260.0],
+            });
+        }
+    }
+    renderer.set_custom_flora(&device, &fol_layers);
+
+    // Grand 10-Foliage Botanical Garden Panorama!
+    let mut cam_fol = Camera::new(Vec3::new(129.0, 27.0, 126.0), aspect);
+    cam_fol.yaw = 0.05;
+    cam_fol.pitch = 0.36;
+    cam_fol.distance = 26.0;
+    renderer.render_to_png(&device, &queue, &out_dir.join("foliage_showcase_lineup.png"), &cam_fol, &world, &visual, &region, &[], 2.0)?;
+
+    // 10 Individual Macro Close-Up Portraits (one per foliage species!)
+    for &(fx, fy, fz, sp) in &fol_positions {
+        let mut solo_f: Vec<Vec<FloraInstance>> = (0..TOTAL_FLORA_LAYERS).map(|_| Vec::new()).collect();
+        let offsets = [(0.0f32, 0.0f32, 1.20f32), (0.95, 0.35, 0.95), (-0.85, 0.55, 0.90), (0.45, -0.85, 0.95), (-0.65, -0.60, 0.85)];
+        for (oi, &(ox, oz, sc)) in offsets.iter().enumerate() {
+            let px = fx + ox;
+            let pz = fz + oz;
+            let py = world.sample_2d_bilinear(&world.surface_height, px, pz);
+            solo_f[sp as usize].push(FloraInstance {
+                pos_scale: [px, py - 0.05, pz, sc],
+                rot_tint_kind: [oi as f32 * 1.35, (oi as f32) * 0.22, 1.0, 260.0],
+            });
+        }
+        renderer.set_custom_flora(&device, &solo_f);
+        let mut c_solo = Camera::new(Vec3::new(fx, fy + 0.72, fz), aspect);
+        c_solo.yaw = 0.32;
+        c_solo.pitch = 0.34;
+        c_solo.distance = if matches!(sp, FoliageSpecies::ForestMushrooms) { 3.8 } else { 5.4 };
+        renderer.render_to_png(&device, &queue, &foliage_dir.join(format!("{}.png", sp.slug())), &c_solo, &world, &visual, &region, &[], 2.2)?;
+    }
+    println!("Rendered 10 individual foliage macro portraits + garden lineup!");
+
+    // 90-Frame Animated Wind-Sway Foliage Garden Clip!
+    renderer.set_custom_flora(&device, &fol_layers);
+    for f in 0..90u32 {
+        let t = f as f32 / 90.0;
+        let mut cf = cam_fol.clone();
+        cf.yaw = -0.35 + t * 0.70;
+        cf.pitch = 0.34 + (t * std::f32::consts::PI).sin() * 0.08;
+        cf.distance = 24.0 - (t * std::f32::consts::PI).sin() * 5.0;
+        renderer.render_to_png(&device, &queue, &frames_foliage.join(format!("frame_{:04}.png", f)), &cf, &world, &visual, &region, &[], f as f32 * 0.05)?;
+    }
+    println!("Completed FULL Botanical & Material Showcase Capture!");
     Ok(())
 }
