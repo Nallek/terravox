@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
@@ -12,7 +14,8 @@ use crate::render::flora::{
 use crate::render::material_textures::synthesize_material_atlas;
 use crate::render::palette::{ColorPalette, PaletteUniform};
 use crate::sim::gpu_water::{GpuWaterSim, WaterSpring};
-use crate::voxel::generator::{RegionSelection, RegionShape};
+use crate::voxel::clipmap::{ClipmapBounds, ClipmapUpdate, StreamColKey, VoxelClipmapStreamer};
+use crate::voxel::generator::{RegionSelection, RegionShape, WorldGenParams};
 use crate::voxel::mesher::{ChunkMeshData, TerrainVertex};
 use crate::voxel::world::VoxelWorld;
 
@@ -89,6 +92,7 @@ struct FrameUniforms {
     cursor_ring: [f32; 4],
     viewport: [f32; 4],
     env_extra: [f32; 4],
+    clip_hole: [f32; 4],
     spring_markers: [[f32; 4]; 8],
 }
 
@@ -112,6 +116,13 @@ pub struct GpuChunkMesh {
     pub lod0: LodMeshBuffers,
     pub lod1: Option<LodMeshBuffers>,
     pub lod2: Option<LodMeshBuffers>,
+}
+
+pub struct GpuStreamChunk {
+    pub aabb_min: Vec3,
+    pub aabb_max: Vec3,
+    pub center: Vec3,
+    pub buf: LodMeshBuffers,
 }
 
 struct GpuFloraLayer {
@@ -165,6 +176,8 @@ pub struct SceneRenderer {
 
     targets: ScreenTargets,
     chunk_meshes: Vec<Option<GpuChunkMesh>>,
+    stream_cols: HashMap<StreamColKey, Vec<GpuStreamChunk>>,
+    clipmap_bounds: ClipmapBounds,
     flora_layers: Vec<GpuFloraLayer>,
 
     water_inner_vb: wgpu::Buffer,
@@ -175,6 +188,7 @@ pub struct SceneRenderer {
     water_outer_indices: u32,
 
     pub total_triangles: usize,
+    pub streamed_triangles: usize,
 }
 
 impl SceneRenderer {
@@ -458,7 +472,7 @@ impl SceneRenderer {
             label: Some("Shadow Pass BGL"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -494,7 +508,12 @@ impl SceneRenderer {
                 buffers: &[terrain_vbuf_layout.clone()],
                 compilation_options: Default::default(),
             },
-            fragment: None,
+            fragment: Some(wgpu::FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_main"),
+                targets: &[],
+                compilation_options: Default::default(),
+            }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 front_face: wgpu::FrontFace::Ccw,
@@ -952,6 +971,8 @@ impl SceneRenderer {
             tonemap_pipe,
             targets,
             chunk_meshes,
+            stream_cols: HashMap::new(),
+            clipmap_bounds: ClipmapBounds::default(),
             flora_layers,
             water_inner_vb,
             water_inner_ib,
@@ -960,6 +981,66 @@ impl SceneRenderer {
             water_outer_ib,
             water_outer_indices,
             total_triangles: 0,
+            streamed_triangles: 0,
+        }
+    }
+
+    pub fn clear_clipmap(&mut self) {
+        self.stream_cols.clear();
+        self.clipmap_bounds = ClipmapBounds::default();
+        self.streamed_triangles = 0;
+    }
+
+    pub fn apply_clipmap_update(&mut self, device: &wgpu::Device, update: &ClipmapUpdate) {
+        self.clipmap_bounds = update.bounds;
+        for k in &update.remove_cols {
+            if let Some(old_chunks) = self.stream_cols.remove(k) {
+                for ch in old_chunks {
+                    self.streamed_triangles = self
+                        .streamed_triangles
+                        .saturating_sub(ch.buf.index_count as usize / 3);
+                }
+            }
+        }
+        for (k, meshes) in &update.add_cols {
+            if let Some(old_chunks) = self.stream_cols.remove(k) {
+                for ch in old_chunks {
+                    self.streamed_triangles = self
+                        .streamed_triangles
+                        .saturating_sub(ch.buf.index_count as usize / 3);
+                }
+            }
+            let mut gpu_chunks = Vec::with_capacity(meshes.len());
+            for m in meshes {
+                if m.vertices.is_empty() || m.indices.is_empty() {
+                    continue;
+                }
+                let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Stream Clipmap VB"),
+                    contents: bytemuck::cast_slice(&m.vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Stream Clipmap IB"),
+                    contents: bytemuck::cast_slice(&m.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                let ic = m.indices.len() as u32;
+                self.streamed_triangles += ic as usize / 3;
+                let aabb_min = Vec3::from_array(m.aabb_min);
+                let aabb_max = Vec3::from_array(m.aabb_max);
+                gpu_chunks.push(GpuStreamChunk {
+                    aabb_min,
+                    aabb_max,
+                    center: (aabb_min + aabb_max) * 0.5,
+                    buf: LodMeshBuffers {
+                        vertex_buf,
+                        index_buf,
+                        index_count: ic,
+                    },
+                });
+            }
+            self.stream_cols.insert(*k, gpu_chunks);
         }
     }
 
@@ -975,7 +1056,19 @@ impl SceneRenderer {
         density: f32,
         focus_xz_m: glam::Vec2,
     ) {
-        let scatter = scatter_world_flora_centered(world, density, focus_xz_m);
+        let scatter = scatter_world_flora_centered(world, density, focus_xz_m, None);
+        self.set_custom_flora(device, &scatter.layers);
+    }
+
+    pub fn rebuild_flora_with_clipmap(
+        &mut self,
+        device: &wgpu::Device,
+        world: &VoxelWorld,
+        density: f32,
+        focus_xz_m: glam::Vec2,
+        clipmap: Option<(&VoxelClipmapStreamer, &WorldGenParams)>,
+    ) {
+        let scatter = scatter_world_flora_centered(world, density, focus_xz_m, clipmap);
         self.set_custom_flora(device, &scatter.layers);
     }
 
@@ -1022,6 +1115,7 @@ impl SceneRenderer {
     pub fn rebuild_for_world(&mut self, device: &wgpu::Device, world: &VoxelWorld, sim: &GpuWaterSim) {
         self.chunk_meshes = (0..world.chunks.len()).map(|_| None).collect();
         self.total_triangles = 0;
+        self.clear_clipmap();
         let (ivb, iib, ic) = build_inner_water_grid(device, world.size_x, world.size_z);
         self.water_inner_vb = ivb;
         self.water_inner_ib = iib;
@@ -1197,6 +1291,7 @@ impl SceneRenderer {
                 visual.wind_azimuth_deg.to_radians().cos(),
                 visual.wind_azimuth_deg.to_radians().sin(),
             ],
+            clip_hole: self.clipmap_bounds.to_uniform(),
             spring_markers,
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
@@ -1223,9 +1318,36 @@ impl SceneRenderer {
             spass.set_pipeline(&self.shadow_pipe);
             spass.set_bind_group(0, &self.shadow_pass_bg, &[]);
             let shadow_cull_r = radius * 1.55;
+            let clip_active = self.clipmap_bounds.active;
+            let hole_min_x = self.clipmap_bounds.center_x - self.clipmap_bounds.outer_half + 1.0;
+            let hole_max_x = self.clipmap_bounds.center_x + self.clipmap_bounds.outer_half - 1.0;
+            let hole_min_z = self.clipmap_bounds.center_z - self.clipmap_bounds.outer_half + 1.0;
+            let hole_max_z = self.clipmap_bounds.center_z + self.clipmap_bounds.outer_half - 1.0;
+
+            // Cast crisp 1m & 4m shadows from streamed nested clipmap chunks!
+            if clip_active {
+                for chunks in self.stream_cols.values() {
+                    for ch in chunks {
+                        if (ch.center - focus).length() > shadow_cull_r {
+                            continue;
+                        }
+                        spass.set_vertex_buffer(0, ch.buf.vertex_buf.slice(..));
+                        spass.set_index_buffer(ch.buf.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                        spass.draw_indexed(0..ch.buf.index_count, 0, 0..1);
+                    }
+                }
+            }
             for mesh in self.chunk_meshes.iter().flatten() {
-                // Skip chunks completely outside the active 4K shadow frustum!
+                // Skip macro chunks completely outside shadow frustum or fully inside the streamed detail hole!
                 if (mesh.center - focus).length() > shadow_cull_r {
+                    continue;
+                }
+                if clip_active
+                    && mesh.aabb_min.x >= hole_min_x
+                    && mesh.aabb_max.x <= hole_max_x
+                    && mesh.aabb_min.z >= hole_min_z
+                    && mesh.aabb_max.z <= hole_max_z
+                {
                     continue;
                 }
                 let d_eye = (mesh.center - eye).length();
@@ -1291,12 +1413,40 @@ impl SceneRenderer {
             rpass.set_bind_group(0, &self.shared_bg, &[]);
             rpass.draw(0..3, 0..1);
 
-            // Stylized voxel terrain chunks with 6-plane View-Frustum Culling + 3-Level Distance LOD!
+            // Stylized voxel terrain chunks with 6-plane View-Frustum Culling + Nested 1m/4m Clipmap + 3-Level Macro LOD!
             rpass.set_pipeline(&self.terrain_pipe);
             rpass.set_bind_group(0, &self.shared_bg, &[]);
             rpass.set_bind_group(1, &self.material_bg, &[]);
+            let clip_active = self.clipmap_bounds.active;
+            let hole_min_x = self.clipmap_bounds.center_x - self.clipmap_bounds.outer_half + 1.0;
+            let hole_max_x = self.clipmap_bounds.center_x + self.clipmap_bounds.outer_half - 1.0;
+            let hole_min_z = self.clipmap_bounds.center_z - self.clipmap_bounds.outer_half + 1.0;
+            let hole_max_z = self.clipmap_bounds.center_z + self.clipmap_bounds.outer_half - 1.0;
+
+            // 2a. Streamed Ring-0 (1m/voxel) & Ring-1 (4m/voxel) high-detail chunks around camera!
+            if clip_active {
+                for chunks in self.stream_cols.values() {
+                    for ch in chunks {
+                        if !Camera::aabb_visible(&frustum, ch.aabb_min, ch.aabb_max) {
+                            continue;
+                        }
+                        rpass.set_vertex_buffer(0, ch.buf.vertex_buf.slice(..));
+                        rpass.set_index_buffer(ch.buf.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                        rpass.draw_indexed(0..ch.buf.index_count, 0, 0..1);
+                    }
+                }
+            }
+            // 2b. Macro continent chunks (skipping chunks fully inside streamed detail hole; straddling chunks discard in FS!)
             for mesh in self.chunk_meshes.iter().flatten() {
                 if !Camera::aabb_visible(&frustum, mesh.aabb_min, mesh.aabb_max) {
+                    continue;
+                }
+                if clip_active
+                    && mesh.aabb_min.x >= hole_min_x
+                    && mesh.aabb_max.x <= hole_max_x
+                    && mesh.aabb_min.z >= hole_min_z
+                    && mesh.aabb_max.z <= hole_max_z
+                {
                     continue;
                 }
                 let d_eye = (mesh.center - eye).length();

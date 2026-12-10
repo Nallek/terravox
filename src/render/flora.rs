@@ -3,6 +3,8 @@ use glam::Vec3;
 use rayon::prelude::*;
 use std::f32::consts::{PI, TAU};
 
+use crate::voxel::clipmap::VoxelClipmapStreamer;
+use crate::voxel::generator::WorldGenParams;
 use crate::voxel::world::{VoxelMat, VoxelWorld};
 
 /// High-detail procedural 3D botanical vertex with UV + botanical texture array layer!
@@ -1204,17 +1206,18 @@ pub fn build_foliage_mesh(species: FoliageSpecies) -> FloraMeshData {
 
 pub fn scatter_world_flora(world: &VoxelWorld, density: f32) -> FloraScatterData {
     let c = world.center_world();
-    scatter_world_flora_centered(world, density, glam::Vec2::new(c.x, c.z))
+    scatter_world_flora_centered(world, density, glam::Vec2::new(c.x, c.z), None)
 }
 
 /// Dual-Tier Open-World Flora Scatterer (works cleanly from 0.26 km up to 16.4 km / 268 km² worlds!):
 /// - Tier 1: Region-wide 10-species forests carpeting valleys, foothills & coastlines to the horizon
 /// - Tier 2: Ultra-dense 1-meter physical-scale ground-flora bubble (~220 m radius around camera focus)
-///   that re-streams in ~4 ms via Rayon whenever the camera explores across a multi-km continent!
+///   that sits flush on the nested 1m/4m voxel clipmap whenever active!
 pub fn scatter_world_flora_centered(
     world: &VoxelWorld,
     density: f32,
     focus_xz_m: glam::Vec2,
+    clipmap_ctx: Option<(&VoxelClipmapStreamer, &WorldGenParams)>,
 ) -> FloraScatterData {
     let mut layers: Vec<Vec<FloraInstance>> = (0..TOTAL_FLORA_LAYERS).map(|_| Vec::new()).collect();
     let density = density.clamp(0.0, 1.5);
@@ -1236,7 +1239,7 @@ pub fn scatter_world_flora_centered(
         if fx < 3.0 || fz < 3.0 || fx >= (sx - 4) as f32 || fz >= (sz - 4) as f32 {
             return None;
         }
-        let h = world.sample_2d_bilinear(&world.surface_height, fx, fz);
+        let mut h = world.sample_2d_bilinear(&world.surface_height, fx, fz);
         if h <= sea + 0.65 || h >= (world.size_y - 4) as f32 {
             return None;
         }
@@ -1248,7 +1251,16 @@ pub fn scatter_world_flora_centered(
         let hr = world.sample_2d_bilinear(&world.surface_height, fx + 1.0, fz);
         let hd = world.sample_2d_bilinear(&world.surface_height, fx, fz - 1.0);
         let hu = world.sample_2d_bilinear(&world.surface_height, fx, fz + 1.0);
-        let n = Vec3::new(hl - hr, 2.0, hd - hu).normalize();
+        let mut n = Vec3::new(hl - hr, 2.0, hd - hu).normalize();
+        if let Some((clipmap, gen)) = clipmap_ctx {
+            if let Some((sy_m, sn)) = clipmap.sample_surface_y_and_normal(world, gen, fx * scale, fz * scale) {
+                h = sy_m / scale;
+                n = sn;
+                if h <= sea + 0.45 {
+                    return None;
+                }
+            }
+        }
         let wet = world.sample_2d_bilinear(&world.wetness, fx, fz);
         let wear = world.sample_2d_bilinear(&world.flow_wear, fx, fz);
         let mat = world.get_mat(fx.round() as i32, (h - 0.5).round() as i32, fz.round() as i32);

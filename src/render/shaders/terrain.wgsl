@@ -19,6 +19,7 @@ struct FrameUniforms {
     cursor_ring: vec4<f32>,
     viewport: vec4<f32>,
     env_extra: vec4<f32>, // x = snow_line, y = detail (0..1), z = wind_dx, w = wind_dz
+    clip_hole: vec4<f32>, // x = center_x_m, y = center_z_m, z = outer_half_m, w = ring0_half_m
     spring_markers: array<vec4<f32>, 8>,
 }
 
@@ -294,6 +295,17 @@ fn ggx_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: f3
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let base_pos = in.world_pos;
+    // Negative AO encodes streamed Ring-0 (1m) / Ring-1 (4m) clipmap vertices;
+    // positive AO encodes coarse Macro chunks which discard seamlessly inside clip_hole!
+    let is_streamed = in.ao < 0.0;
+    let geom_ao = clamp(abs(in.ao), 0.18, 1.0);
+    if (!is_streamed && frame.clip_hole.z > 0.5) {
+        let ch_dx = abs(base_pos.x - frame.clip_hole.x);
+        let ch_dz = abs(base_pos.z - frame.clip_hole.y);
+        if (max(ch_dx, ch_dz) < frame.clip_hole.z - 4.0) {
+            discard;
+        }
+    }
     let base_n = normalize(in.normal);
     let tw = triplanar_weights(base_n);
     let view_vec = frame.camera_pos.xyz - base_pos;
@@ -559,7 +571,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let warm_bounce = max(dot(n, normalize(vec3<f32>(-sun_dir.x, -0.35, -sun_dir.z))), 0.0)
         * pal.sun_color.rgb * 0.075 * mix(pal.sand.rgb, pal.grass.rgb, 0.5);
     let micro_ao = mix(1.0, final_ao, 0.45 + 0.55 * detail);
-    let total_ao = pow(clamp(in.ao, 0.18, 1.0), 1.15) * micro_ao;
+    let total_ao = pow(geom_ao, 1.15) * micro_ao;
 
     var lit = albedo * (pal.sun_color.rgb * diff * 0.98 + (sky_amb + warm_bounce) * total_ao);
 

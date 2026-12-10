@@ -23,6 +23,7 @@ use crate::render::camera::Camera;
 use crate::render::renderer::{SceneRenderer, VisualParams};
 use crate::sim::gpu_water::{GpuWaterSim, PhysicsParams, WaterSpring};
 use crate::ui::studio_ui::{build_studio_ui, InteractionTool, StudioUiState};
+use crate::voxel::clipmap::VoxelClipmapStreamer;
 use crate::voxel::generator::{
     apply_region_stamp, apply_sculpt_brush, generate_world, BlendMode, RegionSelection,
     RegionStamp, RegionStampParams, WorldGenParams,
@@ -81,6 +82,17 @@ fn main() {
         }
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--benchmark-clipmap") {
+        let out_dir = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("clipmap_bench_out"));
+        if let Err(e) = run_clipmap_benchmark(&out_dir) {
+            eprintln!("Clipmap benchmark failed: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let event_loop = EventLoop::new().expect("Failed to create winit event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -111,6 +123,7 @@ struct StudioEngine {
     camera: Camera,
     sim: GpuWaterSim,
     renderer: SceneRenderer,
+    clipmap: VoxelClipmapStreamer,
 
     // Input state
     cursor_px: Vec2,
@@ -179,6 +192,7 @@ impl StudioEngine {
             camera,
             sim,
             renderer,
+            clipmap: VoxelClipmapStreamer::default(),
             cursor_px: Vec2::ZERO,
             last_cursor_px: Vec2::ZERO,
             left_down: false,
@@ -221,11 +235,24 @@ impl StudioEngine {
         self.renderer.upload_chunk_meshes(device, &meshes);
         let center_w = self.world.center_world();
         self.last_flora_focus = Vec2::new(center_w.x, center_w.z);
-        self.renderer.rebuild_flora_around(
+        let _ = self.clipmap.clear();
+        self.renderer.clear_clipmap();
+        if self.world.voxel_scale > 1.05 && self.clipmap.enabled {
+            let upd = self
+                .clipmap
+                .update(&self.world, &self.world_gen, self.last_flora_focus, 0);
+            self.renderer.apply_clipmap_update(device, &upd);
+        }
+        self.renderer.rebuild_flora_with_clipmap(
             device,
             &self.world,
             self.visual.flora_density,
             self.last_flora_focus,
+            if self.clipmap.bounds.active {
+                Some((&self.clipmap, &self.world_gen))
+            } else {
+                None
+            },
         );
         self.sim.upload_from_world(queue, &self.world, true);
         self.physics.springs = GpuWaterSim::auto_place_mountain_springs(&self.world);
@@ -326,17 +353,30 @@ impl StudioEngine {
             self.camera.move_wasd(fwd, right, up, dt);
         }
 
-        // Stream ultra-dense 1-meter ground flora bubble around the camera focus on multi-km worlds!
+        // Stream Nested 1m + 4m Voxel Clipmap + 1m ground flora bubble around camera focus on multi-km worlds!
         let world_extent = (self.world.size_x.max(self.world.size_z) as f32) * self.world.voxel_scale;
+        let cam_xz = Vec2::new(self.camera.target.x, self.camera.target.z);
+        let mut clipmap_changed = false;
+        if self.world.voxel_scale > 1.05 {
+            let upd = self.clipmap.update(&self.world, &self.world_gen, cam_xz, 8);
+            if upd.newly_built_cols > 0 || !upd.remove_cols.is_empty() {
+                self.renderer.apply_clipmap_update(&gpu.device, &upd);
+                clipmap_changed = true;
+            }
+        }
         if world_extent > 560.0 && self.visual.show_flora {
-            let cam_xz = Vec2::new(self.camera.target.x, self.camera.target.z);
-            if (cam_xz - self.last_flora_focus).length() > 55.0 {
+            if (cam_xz - self.last_flora_focus).length() > 55.0 || (clipmap_changed && (cam_xz - self.last_flora_focus).length() > 24.0) {
                 self.last_flora_focus = cam_xz;
-                self.renderer.rebuild_flora_around(
+                self.renderer.rebuild_flora_with_clipmap(
                     &gpu.device,
                     &self.world,
                     self.visual.flora_density,
                     cam_xz,
+                    if self.clipmap.bounds.active {
+                        Some((&self.clipmap, &self.world_gen))
+                    } else {
+                        None
+                    },
                 );
             }
         }
@@ -385,6 +425,8 @@ impl StudioEngine {
         let redo_label = self.world.redo_stack.last().map(|u| u.label.clone());
 
         let mut actions = Default::default();
+        let total_tris_display = self.renderer.total_triangles + self.renderer.streamed_triangles;
+        let clipmap_active = self.clipmap.bounds.active;
         let full_output = gpu.egui_ctx.run(raw_input, |ctx| {
             actions = build_studio_ui(
                 ctx,
@@ -398,8 +440,10 @@ impl StudioEngine {
                 &mut self.world.sea_level,
                 self.world.size_y as f32,
                 self.fps_smooth,
-                self.renderer.total_triangles,
+                total_tris_display,
                 self.sim.total_steps,
+                &mut self.clipmap.enabled,
+                clipmap_active,
                 undo_label.as_deref(),
                 redo_label.as_deref(),
             );
@@ -539,9 +583,39 @@ impl StudioEngine {
                     .to_string();
         }
 
+        if actions.clipmap_toggled {
+            let upd = self.clipmap.update(&self.world, &self.world_gen, cam_xz, 0);
+            self.renderer.apply_clipmap_update(&gpu.device, &upd);
+            self.renderer.rebuild_flora_with_clipmap(
+                &gpu.device,
+                &self.world,
+                self.visual.flora_density,
+                cam_xz,
+                if self.clipmap.bounds.active {
+                    Some((&self.clipmap, &self.world_gen))
+                } else {
+                    None
+                },
+            );
+            self.ui_state.status_message = if self.clipmap.bounds.active {
+                "Nested 1m + 4m Voxel Streaming ENABLED (256m 1m cliffs/caves + 768m 4m bridge)!".to_string()
+            } else {
+                "Nested 1m Voxel Streaming disabled (macro continent LOD only).".to_string()
+            };
+        }
+
         if actions.rebuild_flora {
-            self.renderer
-                .rebuild_flora(&gpu.device, &self.world, self.visual.flora_density);
+            self.renderer.rebuild_flora_with_clipmap(
+                &gpu.device,
+                &self.world,
+                self.visual.flora_density,
+                cam_xz,
+                if self.clipmap.bounds.active {
+                    Some((&self.clipmap, &self.world_gen))
+                } else {
+                    None
+                },
+            );
         }
 
         if actions.reset_water_sim || actions.sea_level_changed {
@@ -742,9 +816,21 @@ impl StudioEngine {
             });
 
         let scale = self.world.voxel_scale;
+        let sculpt_in_1m = self.clipmap.bounds.active
+            && self.hover_hit.map_or(false, |h| {
+                (h.x - self.clipmap.bounds.center_x)
+                    .abs()
+                    .max((h.z - self.clipmap.bounds.center_z).abs())
+                    < self.clipmap.bounds.ring0_half - 2.0
+            });
         let cursor_ring = match (self.hover_hit, self.ui_state.tool) {
             (Some(hit), InteractionTool::Sculpt) => {
-                [hit.x, hit.y, hit.z, self.ui_state.brush_radius * scale]
+                let r_m = if sculpt_in_1m {
+                    self.ui_state.brush_radius
+                } else {
+                    self.ui_state.brush_radius * scale
+                };
+                [hit.x, hit.y, hit.z, r_m]
             }
             (Some(hit), InteractionTool::PlaceSpring) => {
                 [hit.x, hit.y, hit.z, self.physics.spring_radius * scale]
@@ -816,7 +902,10 @@ impl StudioEngine {
         let (ro, rd) = self.camera.screen_to_ray(self.cursor_px, viewport);
         let max_d = ((self.world.size_x.max(self.world.size_z) as f32) * self.world.voxel_scale * 4.5)
             .max(1800.0);
-        self.hover_hit = self.world.raycast(ro, rd, max_d).map(|h| h.pos);
+        self.hover_hit = self
+            .clipmap
+            .raycast_nested(&self.world, &self.world_gen, ro, rd, max_d)
+            .or_else(|| self.world.raycast(ro, rd, max_d).map(|h| h.pos));
     }
 
     fn handle_left_pointer_action(&mut self, gpu: &GpuState, is_initial_click: bool) {
@@ -824,7 +913,10 @@ impl StudioEngine {
         let (ro, rd) = self.camera.screen_to_ray(self.cursor_px, vp);
         let max_d = ((self.world.size_x.max(self.world.size_z) as f32) * self.world.voxel_scale * 4.5)
             .max(1800.0);
-        let hit = self.world.raycast(ro, rd, max_d).map(|h| h.pos);
+        let hit = self
+            .clipmap
+            .raycast_nested(&self.world, &self.world_gen, ro, rd, max_d)
+            .or_else(|| self.world.raycast(ro, rd, max_d).map(|h| h.pos));
         self.hover_hit = hit;
 
         let Some(p_world) = hit else {
@@ -853,37 +945,63 @@ impl StudioEngine {
                 }
             }
             InteractionTool::Sculpt => {
-                if is_initial_click {
-                    self.sculpt_flatten_y = p.y;
-                    let r = self.ui_state.brush_radius + 24.0;
-                    let min_v = IVec3::new(
-                        (p.x - r) as i32,
-                        0,
-                        (p.z - r) as i32,
+                // On multi-km worlds inside Ring-0 (256x256m), sculpt TRUE 1-METER 3D voxels & caves directly!
+                let in_ring0 = self.clipmap.bounds.active
+                    && (p_world.x - self.clipmap.bounds.center_x)
+                        .abs()
+                        .max((p_world.z - self.clipmap.bounds.center_z).abs())
+                        < self.clipmap.bounds.ring0_half - 2.0;
+                if in_ring0 {
+                    let upd = self.clipmap.apply_sculpt_1m(
+                        &self.world,
+                        &self.world_gen,
+                        self.ui_state.brush,
+                        p_world,
+                        self.ui_state.brush_radius,
+                        self.ui_state.brush_strength,
                     );
-                    let max_v = IVec3::new(
-                        (p.x + r) as i32,
-                        self.world.size_y as i32 - 1,
-                        (p.z + r) as i32,
+                    self.renderer.apply_clipmap_update(&gpu.device, &upd);
+                    if is_initial_click {
+                        self.ui_state.status_message = format!(
+                            "1-Meter Voxel Sculpt ({}) on {:.1}km world ({} edited 1m chunks)",
+                            self.ui_state.brush.name(),
+                            self.resolution.size_km(),
+                            self.clipmap.sculpt_edit_chunks()
+                        );
+                    }
+                } else {
+                    if is_initial_click {
+                        self.sculpt_flatten_y = p.y;
+                        let r = self.ui_state.brush_radius + 24.0;
+                        let min_v = IVec3::new(
+                            (p.x - r) as i32,
+                            0,
+                            (p.z - r) as i32,
+                        );
+                        let max_v = IVec3::new(
+                            (p.x + r) as i32,
+                            self.world.size_y as i32 - 1,
+                            (p.z + r) as i32,
+                        );
+                        self.world.push_undo_for_aabb(
+                            format!("Sculpt: {}", self.ui_state.brush.name()),
+                            min_v,
+                            max_v,
+                        );
+                        self.sculpt_stroke_active = true;
+                    }
+                    apply_sculpt_brush(
+                        &mut self.world,
+                        self.ui_state.brush,
+                        p,
+                        self.ui_state.brush_radius,
+                        self.ui_state.brush_strength,
+                        self.ui_state.paint_mat,
+                        self.sculpt_flatten_y,
                     );
-                    self.world.push_undo_for_aabb(
-                        format!("Sculpt: {}", self.ui_state.brush.name()),
-                        min_v,
-                        max_v,
-                    );
-                    self.sculpt_stroke_active = true;
+                    let meshes = mesh_dirty_chunks(&mut self.world);
+                    self.renderer.upload_chunk_meshes(&gpu.device, &meshes);
                 }
-                apply_sculpt_brush(
-                    &mut self.world,
-                    self.ui_state.brush,
-                    p,
-                    self.ui_state.brush_radius,
-                    self.ui_state.brush_strength,
-                    self.ui_state.paint_mat,
-                    self.sculpt_flatten_y,
-                );
-                let meshes = mesh_dirty_chunks(&mut self.world);
-                self.renderer.upload_chunk_meshes(&gpu.device, &meshes);
             }
             InteractionTool::PlaceSpring => {
                 if is_initial_click {
@@ -2909,5 +3027,326 @@ fn run_scale_benchmark(out_dir: &PathBuf) -> Result<(), String> {
         4.0,
     )?;
     println!("Saved all scale & waterfall verification renders to {}", out_dir.display());
+    Ok(())
+}
+
+/// Nested Multi-Resolution 1m + 4m Voxel Clipmap Benchmark & Visual Verification on 16.38 x 16.38 km (268.4 km²)!
+fn run_clipmap_benchmark(out_dir: &PathBuf) -> Result<(), String> {
+    use crate::voxel::generator::SculptBrush;
+
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let width = 1440u32;
+    let height = 810u32;
+    let aspect = width as f32 / height as f32;
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12),
+        ..Default::default()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+    }))
+    .ok_or_else(|| "No GPU adapter found".to_string())?;
+    println!("=== TERRAVOX v{} NESTED 1m+4m VOXEL STREAMING BENCHMARK (16.38 x 16.38 km / 268.4 km²) ===", APP_VERSION);
+    println!("GPU: {} ({}x{})", adapter.get_info().name, width, height);
+
+    let (device, queue) = pollster::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            label: Some("Clipmap Benchmark Device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: Default::default(),
+        },
+        None,
+    ))
+    .map_err(|e| e.to_string())?;
+
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let offscreen_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Clipmap Bench RT"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let offscreen_view = offscreen_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut world = VoxelWorld::new(WorldResolution::World16km);
+    let mut world_gen = WorldGenParams::default();
+    world_gen.detail = 1.0;
+    world_gen.roughness = 0.65;
+    world_gen.overhang_strength = 0.68;
+
+    let t_gen = Instant::now();
+    generate_world(&mut world, &world_gen);
+    let gen_ms = t_gen.elapsed().as_secs_f32() * 1000.0;
+
+    let t_mesh = Instant::now();
+    let meshes = mesh_dirty_chunks(&mut world);
+    let mesh_ms = t_mesh.elapsed().as_secs_f32() * 1000.0;
+
+    let mut sim = GpuWaterSim::new(&device, world.size_x as u32, world.size_z as u32);
+    sim.upload_from_world(&queue, &world, true);
+    let mut renderer = SceneRenderer::new_without_flora(&device, &queue, format, width, height, &world, &sim);
+    renderer.upload_chunk_meshes(&device, &meshes);
+
+    let mut visual = VisualParams::default();
+    visual.detail = 1.0;
+    let mut region = RegionSelection::default();
+    region.active = false;
+
+    let extent = (world.size_x.max(world.size_z) as f32) * world.voxel_scale;
+    let scale = world.voxel_scale;
+    println!(
+        "Macro 16.38x16.38 km (268.4 km²) generated in {:.0} ms, 3-LOD meshed in {:.0} ms ({:.1}k macro tris)",
+        gen_ms,
+        mesh_ms,
+        renderer.total_triangles as f32 / 1000.0
+    );
+
+    let bench_frames = |renderer: &SceneRenderer, cam: &Camera, world: &VoxelWorld, n_frames: u32| -> (f32, f32) {
+        for w in 0..3u32 {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            renderer.render(&mut enc, &queue, &offscreen_view, cam, world, &visual, &region, [0.0; 4], &[], 1.0 + w as f32 * 0.016);
+            queue.submit(Some(enc.finish()));
+            device.poll(wgpu::Maintain::Wait);
+        }
+        let t0 = Instant::now();
+        for f in 0..n_frames {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            renderer.render(&mut enc, &queue, &offscreen_view, cam, world, &visual, &region, [0.0; 4], &[], 2.0 + f as f32 * 0.016);
+            queue.submit(Some(enc.finish()));
+            device.poll(wgpu::Maintain::Wait);
+        }
+        let ms = t0.elapsed().as_secs_f32() * 1000.0 / (n_frames as f32);
+        (ms, 1000.0 / ms.max(0.001))
+    };
+
+    // Find a dramatic SUNLIT STEEP ALPINE MOUNTAIN CLIFF on the 16.38 km continent!
+    let sun_dir = visual.sun_direction();
+    let sun_xz = Vec2::new(sun_dir.x, sun_dir.z).normalize_or_zero();
+    let mut cliff_pt = world.center_world();
+    let mut cliff_facing = sun_xz;
+    let mut best_cliff = 0.0f32;
+    for z in (70..world.size_z - 70).step_by(2) {
+        for x in (70..world.size_x - 70).step_by(2) {
+            let h = world.surface_height[world.idx_2d(x, z)];
+            if h > world.sea_level + 8.0 && h < world.snow_line + 4.0 {
+                let hx = world.surface_height[world.idx_2d(x + 1, z)] - world.surface_height[world.idx_2d(x - 1, z)];
+                let hz = world.surface_height[world.idx_2d(x, z + 1)] - world.surface_height[world.idx_2d(x, z - 1)];
+                let slope = (hx * hx + hz * hz).sqrt() * 0.5;
+                let facing = Vec2::new(-hx, -hz).normalize_or_zero();
+                let sun_align = facing.dot(sun_xz);
+                if slope > 0.28 && sun_align > 0.45 {
+                    let score = slope * (0.5 + sun_align);
+                    if score > best_cliff {
+                        best_cliff = score;
+                        cliff_pt = Vec3::new(x as f32 * scale, h * scale, z as f32 * scale);
+                        cliff_facing = facing;
+                    }
+                }
+            }
+        }
+    }
+    if cliff_facing.length_squared() < 0.25 {
+        cliff_facing = Vec2::new(0.6, 0.8);
+    }
+
+    // 1. Stream full Nested 1m (256x256m) + 4m (768x768m) Clipmap right on the 16.38 km mountain cliff!
+    let mut clipmap = VoxelClipmapStreamer::default();
+    let t_clip = Instant::now();
+    let upd = clipmap.update(&world, &world_gen, Vec2::new(cliff_pt.x, cliff_pt.z), 0);
+    renderer.apply_clipmap_update(&device, &upd);
+    let clip_build_ms = t_clip.elapsed().as_secs_f32() * 1000.0;
+    renderer.rebuild_flora_with_clipmap(
+        &device,
+        &world,
+        1.0,
+        Vec2::new(cliff_pt.x, cliff_pt.z),
+        Some((&clipmap, &world_gen)),
+    );
+    println!(
+        "[Clipmap Initial Build] Ring0 (1m, {} cols) + Ring1 (4m, {} cols) built in {:.0} ms ({:.1}k streamed tris)",
+        upd.active_ring0_cols,
+        upd.active_ring1_cols,
+        clip_build_ms,
+        renderer.streamed_triangles as f32 / 1000.0
+    );
+
+    // Query exact 1m cliff surface Y so camera frames the 1-meter jagged cliff face dramatically!
+    let cliff_y = clipmap
+        .sample_surface_y_and_normal(&world, &world_gen, cliff_pt.x, cliff_pt.z)
+        .map(|(y, _)| y)
+        .unwrap_or(cliff_pt.y);
+    let look_yaw = cliff_facing.x.atan2(cliff_facing.y);
+
+    // Shot 1: Dramatic SUNLIT close-up of 1-meter jagged rocky crags, stratified ledges & overhangs on the 16.38 km world!
+    // Remember Camera::eye() = target + (cos(pitch)*sin(yaw), sin(pitch), cos(pitch)*cos(yaw)) * distance,
+    // so yaw = atan2(facing.x, facing.y) places the camera downhill looking directly back at the sunlit cliff face!
+    let mut cam_cliff = Camera::new(Vec3::new(cliff_pt.x, cliff_y + 4.0, cliff_pt.z), aspect);
+    cam_cliff.configure_for_world(extent);
+    cam_cliff.yaw = look_yaw + 0.25;
+    cam_cliff.pitch = 0.24;
+    cam_cliff.distance = 86.0;
+
+    let (cliff_ms, cliff_fps) = bench_frames(&renderer, &cam_cliff, &world, 30);
+    println!(
+        "[16.38 km 1m Cliff Close-Up] {:.2} ms ({:.1} FPS) | Total Active Tris: {:.1}k",
+        cliff_ms,
+        cliff_fps,
+        (renderer.total_triangles + renderer.streamed_triangles) as f32 / 1000.0
+    );
+    renderer.render_to_png(
+        &device,
+        &queue,
+        &out_dir.join("v090_16km_1m_cliff_crags.png"),
+        &cam_cliff,
+        &world,
+        &visual,
+        &region,
+        &[],
+        2.4,
+    )?;
+
+    // Shot 2: Seamless Ring-0 (1m) -> Ring-1 (4m) -> Macro (32m) Transition Panorama on the 16.38 km continent!
+    let mut cam_trans = Camera::new(Vec3::new(cliff_pt.x, cliff_y + 18.0, cliff_pt.z), aspect);
+    cam_trans.configure_for_world(extent);
+    cam_trans.yaw = look_yaw + 0.42;
+    cam_trans.pitch = 0.32;
+    cam_trans.distance = 310.0;
+    let (trans_ms, trans_fps) = bench_frames(&renderer, &cam_trans, &world, 30);
+    println!(
+        "[16.38 km Ring0->Ring1->Macro] {:.2} ms ({:.1} FPS)",
+        trans_ms, trans_fps
+    );
+    renderer.render_to_png(
+        &device,
+        &queue,
+        &out_dir.join("v090_16km_seamless_transition.png"),
+        &cam_trans,
+        &world,
+        &visual,
+        &region,
+        &[],
+        2.6,
+    )?;
+
+    // Shot 3: Live TRUE 1-METER 3D Cave & Stone Arch Sculpting right on the 16.38 km (268 km²) mountainside!
+    let t_sculpt = Instant::now();
+    let inward = Vec3::new(-cliff_facing.x, 0.0, -cliff_facing.y).normalize_or_zero();
+    let cave_entry = Vec3::new(cliff_pt.x, cliff_y - 2.0, cliff_pt.z);
+    for step in 0..5 {
+        let p_c = cave_entry + inward * (step as f32 * 4.5) - Vec3::Y * (step as f32 * 0.4);
+        let su = clipmap.apply_sculpt_1m(&world, &world_gen, SculptBrush::Carve, p_c, 8.5, 2.2);
+        renderer.apply_clipmap_update(&device, &su);
+    }
+    // Add a sculpted rocky eyebrow arch above the cave mouth!
+    let arch_pt = cave_entry + Vec3::new(cliff_facing.x * 2.0, 9.5, cliff_facing.y * 2.0);
+    let su_arch = clipmap.apply_sculpt_1m(&world, &world_gen, SculptBrush::Raise, arch_pt, 7.0, 1.35);
+    renderer.apply_clipmap_update(&device, &su_arch);
+    let sculpt_ms = t_sculpt.elapsed().as_secs_f32() * 1000.0;
+    println!(
+        "[1m 3D Cave Sculpt on 16.38 km World] Carved walk-in cave + rock arch in {:.0} ms ({} edited 1m chunks)",
+        sculpt_ms,
+        clipmap.sculpt_edit_chunks()
+    );
+    let mut cam_cave = Camera::new(cave_entry + Vec3::Y * 2.0, aspect);
+    cam_cave.configure_for_world(extent);
+    cam_cave.yaw = look_yaw + 0.14;
+    cam_cave.pitch = 0.12;
+    cam_cave.distance = 36.0;
+    renderer.render_to_png(
+        &device,
+        &queue,
+        &out_dir.join("v090_16km_1m_sculpted_cave.png"),
+        &cam_cave,
+        &world,
+        &visual,
+        &region,
+        &[],
+        2.8,
+    )?;
+
+    // Measure incremental streaming speed when flying 64m across the 16.38 km continent (8-col smooth frame slice)!
+    let t_inc = Instant::now();
+    let inc_upd = clipmap.update(&world, &world_gen, Vec2::new(cliff_pt.x + 64.0, cliff_pt.z), 8);
+    renderer.apply_clipmap_update(&device, &inc_upd);
+    let inc_ms = t_inc.elapsed().as_secs_f32() * 1000.0;
+    println!(
+        "[Incremental Fly-Step Streaming] 8-column frame slice updated in {:.1} ms ({} cols rebuilt)",
+        inc_ms, inc_upd.newly_built_cols
+    );
+
+    // Shot 4: Ground-level SUNLIT 1-meter rocky coastal headland & cove on the 16.38 km world (camera over open water!)
+    let mut cove_pt = world.center_world();
+    let mut cove_dir = sun_xz;
+    let mut best_cove = -1.0f32;
+    for z in (70..world.size_z - 70).step_by(3) {
+        for x in (70..world.size_x - 70).step_by(3) {
+            let h = world.surface_height[world.idx_2d(x, z)];
+            if h > world.sea_level + 0.4 && h < world.sea_level + 2.4 {
+                let hx = world.surface_height[world.idx_2d(x + 1, z)] - world.surface_height[world.idx_2d(x - 1, z)];
+                let hz = world.surface_height[world.idx_2d(x, z + 1)] - world.surface_height[world.idx_2d(x, z - 1)];
+                let slope = (hx * hx + hz * hz).sqrt() * 0.5;
+                let seaward = Vec2::new(-hx, -hz).normalize_or_zero();
+                let sun_align = seaward.dot(sun_xz);
+                // Check open ocean 4 grid cells (128m) seaward so camera has a clean unobstructed bay view!
+                let sx_o = (x as f32 + seaward.x * 4.0).clamp(2.0, world.size_x as f32 - 3.0) as usize;
+                let sz_o = (z as f32 + seaward.y * 4.0).clamp(2.0, world.size_z as f32 - 3.0) as usize;
+                let h_sea = world.surface_height[world.idx_2d(sx_o, sz_o)];
+                if h_sea < world.sea_level - 1.5 && slope > 0.10 && slope < 0.48 && sun_align > 0.25 {
+                    let score = slope + sun_align * 0.6;
+                    if score > best_cove {
+                        best_cove = score;
+                        cove_pt = Vec3::new(x as f32 * scale, world.sea_level * scale + 6.0, z as f32 * scale);
+                        cove_dir = seaward;
+                    }
+                }
+            }
+        }
+    }
+    let _ = clipmap.clear();
+    renderer.clear_clipmap();
+    let cove_upd = clipmap.update(&world, &world_gen, Vec2::new(cove_pt.x, cove_pt.z), 0);
+    renderer.apply_clipmap_update(&device, &cove_upd);
+    renderer.rebuild_flora_with_clipmap(
+        &device,
+        &world,
+        1.0,
+        Vec2::new(cove_pt.x, cove_pt.z),
+        Some((&clipmap, &world_gen)),
+    );
+    let mut cam_cove = Camera::new(cove_pt + Vec3::Y * 5.0, aspect);
+    cam_cove.configure_for_world(extent);
+    cam_cove.yaw = cove_dir.x.atan2(cove_dir.y) + 0.18;
+    cam_cove.pitch = 0.26;
+    cam_cove.distance = 92.0;
+    let (cove_ms, cove_fps) = bench_frames(&renderer, &cam_cove, &world, 30);
+    println!(
+        "[16.38 km 1m Coastal Cove + Surf + Flora] {:.2} ms ({:.1} FPS)",
+        cove_ms, cove_fps
+    );
+    renderer.render_to_png(
+        &device,
+        &queue,
+        &out_dir.join("v090_16km_coastal_cove.png"),
+        &cam_cove,
+        &world,
+        &visual,
+        &region,
+        &[],
+        3.2,
+    )?;
+
+    println!("Saved all v0.9.0 Nested 1m+4m Clipmap verification renders to {}", out_dir.display());
     Ok(())
 }

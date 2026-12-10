@@ -400,12 +400,12 @@
 <body>
   <header>
     <div class="container nav">
-      <div class="brand">TERRAVOX <span>STUDIO v0.8.0</span></div>
+      <div class="brand">TERRAVOX <span>STUDIO v0.9.0</span></div>
       <div class="nav-links">
-        <a href="#scale-water" style="color: var(--accent); font-weight: 700;">16km &amp; Waterfalls</a>
+        <a href="#nested-1m" style="color: var(--accent); font-weight: 700;">1m on 16km</a>
+        <a href="#scale-water">Waterfalls</a>
         <a href="botanical.html" style="color: var(--gold); font-weight: 700;">10 Trees &amp; Foliage</a>
         <a href="#closeup-pom">Surf &amp; PBR</a>
-        <a href="#detail-slider">Detail Slider</a>
         <a href="#physics">Water &amp; Wind Sim</a>
         <a href="#viewer-3d">3D GLB</a>
         <a class="btn-gh" href="https://github.com/Nallek/terravox" target="_blank" rel="noopener">GitHub</a>
@@ -426,8 +426,12 @@
 
       <div class="metrics">
         <div class="metric">
-          <div class="val">268 km&sup2;</div>
-          <div class="lbl">16.4 &times; 16.4 km Open Worlds @ 89&ndash;166 FPS</div>
+          <div class="val">1 m / 268 km&sup2;</div>
+          <div class="lbl">Nested 1m+4m Voxel Streaming on 16.4 km Worlds</div>
+        </div>
+        <div class="metric">
+          <div class="val">66&ndash;191 FPS</div>
+          <div class="lbl">RTX 3060 Ti &bull; 1.33M Active Tris + 4K Shadows</div>
         </div>
         <div class="metric">
           <div class="val">0.00 m</div>
@@ -435,11 +439,7 @@
         </div>
         <div class="metric">
           <div class="val">20 Species</div>
-          <div class="lbl">10 Detailed Trees &amp; 10 Assorted Foliage</div>
-        </div>
-        <div class="metric">
-          <div class="val">512px PBR</div>
-          <div class="lbl">7 Procedural Materials &bull; .GLB Export</div>
+          <div class="lbl">10 Trees, 10 Foliage &bull; 512px PBR &bull; .GLB</div>
         </div>
       </div>
 
@@ -454,6 +454,65 @@
         <div class="video-caption">
           <div><strong>360&deg; High-Fidelity Regional Flyover</strong> &mdash; 3D parallax micro-relief, chiseled alpine crags, 4K PCF shadows, and shoaling coastal surf.</div>
           <div>RTX 3060 Ti (1280&times;720 @ 30fps)</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="nested-1m">
+      <div class="sec-head">
+        <h2>New in v0.9.0: True 1-Meter Voxel Detail Everywhere on 16.4 &times; 16.4 km (268 km&sup2;) Worlds</h2>
+        <p>
+          Instead of a single coarse grid, Terravox v0.9.0 runs a <strong>Nested Multi-Resolution Voxel Clipmap Streamer</strong>
+          around your camera: <strong>Ring 0 (1.0 m/voxel, 256&times;256 m)</strong> synthesizes razor-sharp jagged alpine crags,
+          stratified granite ledges, 3D overhangs, walk-in caves, and persistent 1-meter sculpting; <strong>Ring 1 (4.0 m/voxel, 768&times;768 m)</strong>
+          bridges seamlessly with zero cracks into the <strong>16.38 &times; 16.38 km (268.4 km&sup2;)</strong> macro continent &mdash;
+          all at <strong>65&ndash;191 FPS</strong> on an RTX 3060 Ti with 1-meter flora grounded directly onto every rocky ledge.
+        </p>
+      </div>
+
+      <div class="metrics" style="margin-bottom: 22px;">
+        <div class="metric">
+          <div class="val">66.0 FPS</div>
+          <div class="lbl">16.38 km World &bull; 1m Cliff Close-Up (1.33M tris)</div>
+        </div>
+        <div class="metric">
+          <div class="val">64.5 FPS</div>
+          <div class="lbl">Ring 0 (1m) &rarr; Ring 1 (4m) &rarr; Macro (32m) View</div>
+        </div>
+        <div class="metric">
+          <div class="val">191.6 FPS</div>
+          <div class="lbl">16.38 km World &bull; 1m Rocky Coastal Cove + Surf</div>
+        </div>
+        <div class="metric">
+          <div class="val">22.6 ms</div>
+          <div class="lbl">Incremental 8-Column Fly-Over Streaming Slice</div>
+        </div>
+      </div>
+
+      <div class="stage-grid">
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/v090_16km_1m_cliff_crags.png" alt="True 1-meter jagged voxel cliffs, overhangs and mossy ledges on a 16.38 km world" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Ring 0 (1.0 m/voxel) on 268 km&sup2; World &bull; 66 FPS</div>
+            <h3>True 1m Jagged Cliffs, Crags &amp; Mossy Ledges</h3>
+            <p>Deep vertical granite fissures, 3D rock overhangs, and grassy alpine shelves sprouting swaying lavender, ferns, and forest mushrooms &mdash; streamed live on a 16.38 km continent.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/v090_16km_1m_sculpted_cave.png" alt="Live 1-meter 3D walk-in cave and rock arch sculpted into a 16.38 km mountain" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Live 1-Meter 3D Voxel Cave Sculpting</div>
+            <h3>Walk-In 3D Cave &amp; Arch on a 16.4 km Mountain</h3>
+            <p>Use the Sculpt Carve / Raise tools anywhere inside Ring 0 to dig persistent 1-meter 3D caves, tunnels, and rock arches right into a 268 km&sup2; world with full 4K cave shadows.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/v090_16km_seamless_transition.png" alt="Crack-free Ring 0 (1m) to Ring 1 (4m) to Macro (32m) transition on a 16.38 km world" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Crack-Free Nested Clipmap &bull; 64.5 FPS</div>
+            <h3>Seamless 1m &rarr; 4m &rarr; 16.4 km Horizon</h3>
+            <p>Feathered multi-ring SDF envelopes and overlap aprons blend 1-meter chiseled granite cliffs into 4-meter ridges and the sweeping snow-capped 16.4 km continent with zero seams or z-fighting.</p>
+          </div>
         </div>
       </div>
     </section>

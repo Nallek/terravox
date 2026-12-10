@@ -61,6 +61,7 @@ pub struct UiActions {
     pub sea_level_changed: bool,
     pub rebuild_flora: bool,
     pub reset_camera: bool,
+    pub clipmap_toggled: bool,
 }
 
 pub struct StudioUiState {
@@ -107,6 +108,8 @@ pub fn build_studio_ui(
     fps: f32,
     triangles: usize,
     sim_steps: u64,
+    clipmap_enabled: &mut bool,
+    clipmap_active: bool,
     undo_label: Option<&str>,
     redo_label: Option<&str>,
 ) -> UiActions {
@@ -249,13 +252,15 @@ pub fn build_studio_ui(
                     }
                     ui.separator();
                     let km = resolution.size_km();
+                    let lod_tag = if clipmap_active { " • 1m Stream" } else { "" };
                     ui.label(
                         RichText::new(format!(
-                            "{:.0} FPS  |  {:.2}×{:.2} km ({:.1} km²)  |  {:.1}k tris  |  Sim: {}",
+                            "{:.0} FPS  |  {:.2}×{:.2} km ({:.1} km²{})  |  {:.1}k tris  |  Sim: {}",
                             fps,
                             km,
                             km,
                             km * km,
+                            lod_tag,
                             triangles as f32 / 1000.0,
                             sim_steps
                         ))
@@ -484,6 +489,22 @@ pub fn build_studio_ui(
                         .size(11.0)
                         .color(Color32::from_rgb(120, 220, 235)),
                     );
+                    if resolution.voxel_scale() > 1.05 {
+                        if ui
+                            .checkbox(
+                                clipmap_enabled,
+                                RichText::new("Nested 1m + 4m Voxel Streaming (True 1m Cliffs & Caves)")
+                                    .strong()
+                                    .color(Color32::from_rgb(120, 245, 195)),
+                            )
+                            .on_hover_text(
+                                "Streams a 256×256m Ring-0 (1m/voxel) + 768×768m Ring-1 (4m/voxel) high-detail bubble around the camera with true 1m crags, 3D overhangs, caves, and 1m sculpting!",
+                            )
+                            .changed()
+                        {
+                            actions.clipmap_toggled = true;
+                        }
+                    }
 
                     egui::ComboBox::from_label("World Preset")
                         .selected_text(world_gen.preset.name())

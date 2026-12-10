@@ -18,6 +18,7 @@ struct FrameUniforms {
     cursor_ring: vec4<f32>,
     viewport: vec4<f32>,
     env_extra: vec4<f32>, // x = snow_line, y = detail, z = wind_dx, w = wind_dz
+    clip_hole: vec4<f32>,
     spring_markers: array<vec4<f32>, 8>,
 }
 
