@@ -6,7 +6,8 @@ use wgpu::util::DeviceExt;
 use crate::render::botanical_textures::synthesize_botanical_atlas;
 use crate::render::camera::Camera;
 use crate::render::flora::{
-    build_all_flora_meshes, scatter_world_flora, FloraInstance, FloraMeshData, FloraVertex,
+    build_all_flora_meshes, scatter_world_flora, scatter_world_flora_centered, FloraInstance,
+    FloraMeshData, FloraVertex,
 };
 use crate::render::material_textures::synthesize_material_atlas;
 use crate::render::palette::{ColorPalette, PaletteUniform};
@@ -98,10 +99,19 @@ struct WaterVertex {
     is_outer: f32,
 }
 
-pub struct GpuChunkMesh {
+pub struct LodMeshBuffers {
     pub vertex_buf: wgpu::Buffer,
     pub index_buf: wgpu::Buffer,
     pub index_count: u32,
+}
+
+pub struct GpuChunkMesh {
+    pub aabb_min: Vec3,
+    pub aabb_max: Vec3,
+    pub center: Vec3,
+    pub lod0: LodMeshBuffers,
+    pub lod1: Option<LodMeshBuffers>,
+    pub lod2: Option<LodMeshBuffers>,
 }
 
 struct GpuFloraLayer {
@@ -958,6 +968,17 @@ impl SceneRenderer {
         self.set_custom_flora(device, &scatter.layers);
     }
 
+    pub fn rebuild_flora_around(
+        &mut self,
+        device: &wgpu::Device,
+        world: &VoxelWorld,
+        density: f32,
+        focus_xz_m: glam::Vec2,
+    ) {
+        let scatter = scatter_world_flora_centered(world, density, focus_xz_m);
+        self.set_custom_flora(device, &scatter.layers);
+    }
+
     pub fn set_custom_flora(&mut self, device: &wgpu::Device, layers: &[Vec<FloraInstance>]) {
         for (idx, layer) in self.flora_layers.iter_mut().enumerate() {
             let insts = layers.get(idx).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -1020,33 +1041,52 @@ impl SceneRenderer {
     }
 
     pub fn upload_chunk_meshes(&mut self, device: &wgpu::Device, meshes: &[ChunkMeshData]) {
+        let upload_lod = |verts: &[TerrainVertex], idxs: &[u32], label: &str| -> Option<LodMeshBuffers> {
+            if verts.is_empty() || idxs.is_empty() {
+                return None;
+            }
+            let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(idxs),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            Some(LodMeshBuffers {
+                vertex_buf,
+                index_buf,
+                index_count: idxs.len() as u32,
+            })
+        };
+
         for m in meshes {
             if m.chunk_index >= self.chunk_meshes.len() {
                 continue;
             }
             if let Some(old) = &self.chunk_meshes[m.chunk_index] {
-                self.total_triangles = self.total_triangles.saturating_sub(old.index_count as usize / 3);
+                self.total_triangles = self
+                    .total_triangles
+                    .saturating_sub(old.lod0.index_count as usize / 3);
             }
-            if m.vertices.is_empty() || m.indices.is_empty() {
+            let Some(lod0) = upload_lod(&m.vertices, &m.indices, "Chunk LOD0") else {
                 self.chunk_meshes[m.chunk_index] = None;
                 continue;
-            }
-            let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Chunk VB"),
-                contents: bytemuck::cast_slice(&m.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Chunk IB"),
-                contents: bytemuck::cast_slice(&m.indices),
-                usage: wgpu::BufferUsages::INDEX,
-            });
-            let ic = m.indices.len() as u32;
-            self.total_triangles += ic as usize / 3;
+            };
+            let lod1 = upload_lod(&m.lod1_vertices, &m.lod1_indices, "Chunk LOD1");
+            let lod2 = upload_lod(&m.lod2_vertices, &m.lod2_indices, "Chunk LOD2");
+            let aabb_min = Vec3::from_array(m.aabb_min);
+            let aabb_max = Vec3::from_array(m.aabb_max);
+            self.total_triangles += lod0.index_count as usize / 3;
             self.chunk_meshes[m.chunk_index] = Some(GpuChunkMesh {
-                vertex_buf: vb,
-                index_buf: ib,
-                index_count: ic,
+                aabb_min,
+                aabb_max,
+                center: (aabb_min + aabb_max) * 0.5,
+                lod0,
+                lod1,
+                lod2,
             });
         }
     }
@@ -1068,18 +1108,46 @@ impl SceneRenderer {
         let vp = camera.view_proj();
         let inv_vp = vp.inverse();
         let sun_dir = visual.sun_direction();
+        let eye = camera.eye();
+        let frustum = camera.frustum_planes();
 
-        // Orthographic directional shadow frustum tightly wrapping the entire voxel world
-        let center = Vec3::new(
+        // Camera-Adaptive Texel-Snapped 4K Shadow Frustum:
+        // Keeps crisp 8cm dappled shadows up close on 4km continents AND widens smoothly when zoomed out!
+        let world_extent = (world.size_x.max(world.size_z) as f32) * world.voxel_scale;
+        let world_center = Vec3::new(
             world.size_x as f32 * 0.5 * world.voxel_scale,
             world.size_y as f32 * 0.4 * world.voxel_scale,
             world.size_z as f32 * 0.5 * world.voxel_scale,
         );
-        let radius = ((world.size_x.max(world.size_z) as f32) * 0.72) * world.voxel_scale;
-        let light_pos = center + sun_dir * (radius * 1.8);
-        let light_view = Mat4::look_at_rh(light_pos, center, Vec3::Y);
-        let light_proj = Mat4::orthographic_rh(-radius, radius, -radius, radius, 10.0, radius * 4.2);
+        let full_radius = world_extent * 0.72;
+        let adaptive_radius = (camera.distance * 1.75).clamp(165.0, full_radius);
+        let focus = if adaptive_radius >= full_radius * 0.85 {
+            world_center
+        } else {
+            // Snap shadow center in world space to coarse texel increments to prevent shadow swimming!
+            let snap = (adaptive_radius * 2.0 / SHADOW_MAP_SIZE as f32) * 8.0;
+            Vec3::new(
+                (camera.target.x / snap).round() * snap,
+                (camera.target.y / snap).round() * snap,
+                (camera.target.z / snap).round() * snap,
+            )
+        };
+        let radius = adaptive_radius;
+        let light_pos = focus + sun_dir * (radius * 2.0).max(world.size_y as f32 * world.voxel_scale * 2.2);
+        let light_view = Mat4::look_at_rh(light_pos, focus, Vec3::Y);
+        let light_proj = Mat4::orthographic_rh(
+            -radius,
+            radius,
+            -radius,
+            radius,
+            10.0,
+            (radius * 4.6).max(world_extent * 1.8),
+        );
         let light_vp = light_proj * light_view;
+
+        // Distance thresholds for 3-level Chunk LOD (scales gracefully with world voxel scale!)
+        let lod1_dist = 280.0 * world.voxel_scale.sqrt();
+        let lod2_dist = 720.0 * world.voxel_scale.sqrt();
 
         let mut spring_markers = [[0.0f32; 4]; 8];
         for (i, sp) in springs.iter().take(8).enumerate() {
@@ -1154,10 +1222,23 @@ impl SceneRenderer {
             });
             spass.set_pipeline(&self.shadow_pipe);
             spass.set_bind_group(0, &self.shadow_pass_bg, &[]);
+            let shadow_cull_r = radius * 1.55;
             for mesh in self.chunk_meshes.iter().flatten() {
-                spass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                spass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                spass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                // Skip chunks completely outside the active 4K shadow frustum!
+                if (mesh.center - focus).length() > shadow_cull_r {
+                    continue;
+                }
+                let d_eye = (mesh.center - eye).length();
+                let buf = if d_eye > lod2_dist {
+                    mesh.lod2.as_ref().or(mesh.lod1.as_ref()).unwrap_or(&mesh.lod0)
+                } else if d_eye > lod1_dist * 0.75 {
+                    mesh.lod1.as_ref().unwrap_or(&mesh.lod0)
+                } else {
+                    &mesh.lod0
+                };
+                spass.set_vertex_buffer(0, buf.vertex_buf.slice(..));
+                spass.set_index_buffer(buf.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                spass.draw_indexed(0..buf.index_count, 0, 0..1);
             }
             if visual.show_flora {
                 spass.set_pipeline(&self.flora_shadow_pipe);
@@ -1210,14 +1291,25 @@ impl SceneRenderer {
             rpass.set_bind_group(0, &self.shared_bg, &[]);
             rpass.draw(0..3, 0..1);
 
-            // Stylized voxel terrain chunks (7-layer 512x512 Dual-Scale Triplanar PBR + POM!)
+            // Stylized voxel terrain chunks with 6-plane View-Frustum Culling + 3-Level Distance LOD!
             rpass.set_pipeline(&self.terrain_pipe);
             rpass.set_bind_group(0, &self.shared_bg, &[]);
             rpass.set_bind_group(1, &self.material_bg, &[]);
             for mesh in self.chunk_meshes.iter().flatten() {
-                rpass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-                rpass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                rpass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                if !Camera::aabb_visible(&frustum, mesh.aabb_min, mesh.aabb_max) {
+                    continue;
+                }
+                let d_eye = (mesh.center - eye).length();
+                let buf = if d_eye > lod2_dist {
+                    mesh.lod2.as_ref().or(mesh.lod1.as_ref()).unwrap_or(&mesh.lod0)
+                } else if d_eye > lod1_dist {
+                    mesh.lod1.as_ref().unwrap_or(&mesh.lod0)
+                } else {
+                    &mesh.lod0
+                };
+                rpass.set_vertex_buffer(0, buf.vertex_buf.slice(..));
+                rpass.set_index_buffer(buf.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                rpass.draw_indexed(0..buf.index_count, 0, 0..1);
             }
 
             // High-detail GPU-instanced 3D Trees & Assorted Botanical Foliage (10-layer 512x512 Botanical Atlas!)
@@ -1624,8 +1716,8 @@ fn build_outer_ocean_skirt(
     w: f32,
     d: f32,
 ) -> (wgpu::Buffer, wgpu::Buffer, u32) {
-    let pad = 1400.0;
-    let ring = 60.0;
+    let pad = 5200.0;
+    let ring = 120.0;
     let xs = [-pad, -ring, 0.0, w - 1.0, w - 1.0 + ring, w - 1.0 + pad];
     let zs = [-pad, -ring, 0.0, d - 1.0, d - 1.0 + ring, d - 1.0 + pad];
     let cols = xs.len() as u32;

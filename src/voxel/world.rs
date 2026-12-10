@@ -111,22 +111,64 @@ pub enum WorldResolution {
     Fast256,
     Region384,
     Epic512,
+    Valley1km,
+    Region2km,
+    Continent4km,
+    Mega8km,
+    World16km,
 }
 
 impl WorldResolution {
+    pub const ALL: [WorldResolution; 8] = [
+        Self::Fast256,
+        Self::Region384,
+        Self::Epic512,
+        Self::Valley1km,
+        Self::Region2km,
+        Self::Continent4km,
+        Self::Mega8km,
+        Self::World16km,
+    ];
+
     pub fn chunk_dims(self) -> (usize, usize, usize) {
         match self {
-            Self::Fast256 => (16, 6, 16),   // 256 x 96 x 256
-            Self::Region384 => (24, 7, 24), // 384 x 112 x 384 (High-detail regional default)
-            Self::Epic512 => (32, 7, 32),   // 512 x 112 x 512 (Massive regional canvas)
+            Self::Fast256 => (16, 6, 16),      // 256 x 96 x 256 @ 1m = 0.26 km
+            Self::Region384 => (24, 7, 24),    // 384 x 112 x 384 @ 1m = 0.38 km
+            Self::Epic512 => (32, 7, 32),      // 512 x 112 x 512 @ 1m = 0.51 km
+            Self::Valley1km => (32, 7, 32),    // 512 x 112 x 512 @ 2m = 1.02 km (1.05 km²)
+            Self::Region2km => (32, 8, 32),    // 512 x 128 x 512 @ 4m = 2.05 km (4.20 km²)
+            Self::Continent4km => (32, 8, 32), // 512 x 128 x 512 @ 8m = 4.10 km (16.8 km²)
+            Self::Mega8km => (32, 8, 32),      // 512 x 128 x 512 @ 16m = 8.19 km (67.1 km²)
+            Self::World16km => (32, 8, 32),    // 512 x 128 x 512 @ 32m = 16.38 km (268.4 km²)
         }
+    }
+
+    pub fn voxel_scale(self) -> f32 {
+        match self {
+            Self::Fast256 | Self::Region384 | Self::Epic512 => 1.0,
+            Self::Valley1km => 2.0,
+            Self::Region2km => 4.0,
+            Self::Continent4km => 8.0,
+            Self::Mega8km => 16.0,
+            Self::World16km => 32.0,
+        }
+    }
+
+    pub fn size_km(self) -> f32 {
+        let (cx, _, _) = self.chunk_dims();
+        (cx * CHUNK_SIZE) as f32 * self.voxel_scale() / 1000.0
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Fast256 => "256 × 96 × 256 (Fast)",
-            Self::Region384 => "384 × 112 × 384 (High-Detail Region)",
-            Self::Epic512 => "512 × 112 × 512 (Epic Region)",
+            Self::Fast256 => "0.26 km (0.07 km² • 1m/vox Fast)",
+            Self::Region384 => "0.38 km (0.15 km² • 1m/vox Default)",
+            Self::Epic512 => "0.51 km (0.26 km² • 1m/vox Epic)",
+            Self::Valley1km => "1.02 km (1.05 km² • 2m/vox)",
+            Self::Region2km => "2.05 km (4.2 km² • 4m/vox)",
+            Self::Continent4km => "4.10 km (16.8 km² • 8m/vox)",
+            Self::Mega8km => "8.19 km (67.1 km² • 16m/vox)",
+            Self::World16km => "16.38 km (268 km² • 32m/vox Open World)",
         }
     }
 }
@@ -171,7 +213,7 @@ impl VoxelWorld {
             size_x,
             size_y,
             size_z,
-            voxel_scale: 1.0,
+            voxel_scale: resolution.voxel_scale(),
             sea_level: (size_y as f32) * 0.24,
             snow_line: (size_y as f32) * 0.68,
             detail: 0.82,

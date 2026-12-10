@@ -1,6 +1,6 @@
 [package]
 name = "terravox"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 description = "High-detail stylized voxel terrain studio with GPU shallow-water & erosion simulation and GLB export"
 

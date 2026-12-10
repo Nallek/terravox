@@ -310,23 +310,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let flow_wear = clamp(in.mat_b.w, 0.0, 1.0);
 
     // =========================================================================
-    // 1. Continuous Sub-Pixel Ecological Biome Weights
+    // 1. Continuous Sub-Pixel Ecological Biome Weights (scales cleanly across 0.26km .. 4.1km worlds!)
     // =========================================================================
-    let macro_var = fbm2(base_pos.xz * 0.022);
-    let meso_var = fbm2(base_pos.xz * 0.078 + vec2<f32>(11.4, -7.2));
-    let bio_jitter = (macro_var - 0.5) * 9.0 + (meso_var - 0.5) * 4.2;
+    let v_scale = max(frame.world_info.w, 1.0);
+    let macro_var = fbm2(base_pos.xz * (0.022 / sqrt(v_scale)));
+    let meso_var = fbm2(base_pos.xz * (0.078 / sqrt(v_scale)) + vec2<f32>(11.4, -7.2));
+    let bio_jitter = ((macro_var - 0.5) * 9.0 + (meso_var - 0.5) * 4.2) * v_scale;
     let slope_up = clamp(base_n.y, 0.0, 1.0);
 
-    let w_sand_auto = (1.0 - smoothstep(sea_level + 1.2, sea_level + 5.2, base_pos.y + bio_jitter * 0.32))
+    let w_sand_auto = (1.0 - smoothstep(sea_level + 1.2 * v_scale, sea_level + 5.2 * v_scale, base_pos.y + bio_jitter * 0.32))
         * smoothstep(0.50, 0.78, slope_up);
-    let snow_alt = smoothstep(snow_line - 6.0, snow_line + 7.5, base_pos.y + bio_jitter);
+    let snow_alt = smoothstep(snow_line - 6.0 * v_scale, snow_line + 7.5 * v_scale, base_pos.y + bio_jitter);
     let snow_slope = smoothstep(0.56 + detail * 0.04, 0.82, slope_up + (meso_var - 0.5) * 0.16);
     let w_snow_auto = snow_alt * snow_slope;
-    let damp_zone = (1.0 - smoothstep(sea_level + 2.0, sea_level + 28.0, base_pos.y)) * smoothstep(0.42, 0.72, slope_up);
+    let damp_zone = (1.0 - smoothstep(sea_level + 2.0 * v_scale, sea_level + 28.0 * v_scale, base_pos.y)) * smoothstep(0.42, 0.72, slope_up);
     let fertile_valley = flow_wear * smoothstep(0.58, 0.82, slope_up) * (1.0 - w_snow_auto);
     let w_moss_auto = clamp((wet * 0.52 + fertile_valley * 0.65) * damp_zone + smoothstep(0.50, 0.76, meso_var) * 0.28 * damp_zone, 0.0, 0.85);
     let rock_slope = 1.0 - smoothstep(0.54 - detail * 0.04, 0.81, slope_up + (meso_var - 0.5) * 0.14);
-    let high_crag = smoothstep(snow_line - 18.0, snow_line + 2.0, base_pos.y + bio_jitter * 0.65) * (1.0 - smoothstep(0.72, 0.92, slope_up));
+    let high_crag = smoothstep(snow_line - 18.0 * v_scale, snow_line + 2.0 * v_scale, base_pos.y + bio_jitter * 0.65) * (1.0 - smoothstep(0.72, 0.92, slope_up));
     let w_rock_auto = clamp(max(rock_slope, high_crag * 0.92), 0.0, 1.0);
     let w_dirt_auto = smoothstep(0.48, 0.68, slope_up) * (1.0 - smoothstep(0.70, 0.86, slope_up)) * (0.48 + 0.26 * detail)
         + flow_wear * smoothstep(0.44, 0.72, slope_up) * (1.0 - smoothstep(0.78, 0.92, slope_up)) * 0.44 * (1.0 - w_sand_auto);
@@ -585,11 +586,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         lit += pal.sun_color.rgb * pal.water_shallow.rgb * c_rgb * c_fade * (0.50 + 0.50 * macro_shadow) * max(n.y, 0.15);
     }
 
-    // Layered Regional Atmospheric Aerial Perspective
-    let fog_density = frame.style_params.y;
-    let fog_dist = max(dist - 155.0, 0.0);
-    let height_fog = exp(-max(base_pos.y - sea_level, 0.0) * 0.020);
-    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * (0.62 + 0.68 * height_fog)), 0.0, 0.85);
+    // Layered Regional Atmospheric Aerial Perspective (crystal-clear up to 16km+ continents!)
+    let fog_density = frame.style_params.y / v_scale;
+    let fog_dist = max(dist - 190.0 * v_scale, 0.0);
+    let height_fog = exp(-max(base_pos.y - sea_level, 0.0) * (0.022 / v_scale));
+    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * (0.58 + 0.62 * height_fog)), 0.0, 0.78);
     let sun_scatter = pow(max(dot(-view_dir, sun_dir), 0.0), 5.0);
     let fog_col = mix(pal.sky_horizon.rgb, pal.sun_color.rgb * 0.55, sun_scatter * 0.28);
     lit = mix(lit, fog_col, fog_f);
@@ -643,9 +644,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let sp = frame.spring_markers[s];
         if (sp.w > 0.5) {
             let d_sp = length(base_pos.xz - sp.xz);
-            let pulse = 3.2 + sin(time * 4.0 + f32(s)) * 0.6;
-            let ring_sp = 1.0 - smoothstep(0.0, 0.45, abs(d_sp - pulse));
-            let core_sp = 1.0 - smoothstep(0.0, 1.25, d_sp);
+            let pulse = (3.2 + sin(time * 4.0 + f32(s)) * 0.6) * v_scale;
+            let ring_sp = 1.0 - smoothstep(0.0, 0.45 * v_scale, abs(d_sp - pulse));
+            let core_sp = 1.0 - smoothstep(0.0, 1.25 * v_scale, d_sp);
             lit = mix(lit, vec3<f32>(0.20, 0.94, 1.0) * 1.5, clamp(ring_sp * 0.8 + core_sp * 0.9, 0.0, 1.0));
         }
     }

@@ -280,63 +280,62 @@ fn vs_main(in: WaterVertIn) -> VsOut {
     let gz = in.grid_pos.y;
     let w_f = frame.world_info.x;
     let d_f = frame.world_info.z;
-    let scale = frame.world_info.w;
-    let sea = frame.sun_dir.w;
+    let scale = max(frame.world_info.w, 1e-4);
+    let sea_m = frame.sun_dir.w;       // Sea level in world meters
+    let sea_vox = sea_m / scale;       // Sea level in voxel grid units
     let time = frame.camera_pos.w;
     let wave_amp = frame.style_params.z;
     let is_outer = in.is_outer;
 
-    var water_y = sea;
-    var depth = 24.0;
+    var water_y_m = sea_m;
+    var depth_m = 24.0;
     var vel = vec2<f32>(0.0, 0.0);
     var surf_n = vec3<f32>(0.0, 1.0, 0.0);
-    var disp_xz = vec2<f32>(0.0);
+    var disp_xz_m = vec2<f32>(0.0);
     var breaker_crest = 0.0;
+    let world_xz = vec2<f32>(gx * scale, gz * scale);
 
     if (is_outer < 0.5) {
         let s_c = sample_sim_bilinear(vec2<f32>(gx, gz));
-        let h_c = s_c.x;
-        let sim_d = s_c.y;
+        let h_m = s_c.x * scale;
+        let sim_d_m = s_c.y * scale;
         vel = sample_vel_bilinear(vec2<f32>(gx, gz));
 
-        // KEY SHORELINE FIX (eliminates 100% of sawtooth spikes on BOTH beaches AND vertical sea cliffs!!):
-        // Check elevated mountain river/lake per discrete sim corner BEFORE interpolation so a vertex
-        // halfway up a steep coastal cliff NEVER mixes ocean sim_d with cliff h_c into fake spikes!
-        let riv = sample_elevated_river(vec2<f32>(gx, gz), sea);
+        // Check elevated mountain river/lake/waterfall per discrete sim corner BEFORE interpolation!
+        let riv = sample_elevated_river(vec2<f32>(gx, gz), sea_vox);
         let has_dynamic_river = riv.x > 0.25;
 
         if (has_dynamic_river) {
-            water_y = riv.y;
-            depth = max(riv.y - h_c, sim_d);
-            let rl = sample_elevated_river(vec2<f32>(gx - 1.0, gz), sea);
-            let rr = sample_elevated_river(vec2<f32>(gx + 1.0, gz), sea);
-            let rt = sample_elevated_river(vec2<f32>(gx, gz - 1.0), sea);
-            let rb = sample_elevated_river(vec2<f32>(gx, gz + 1.0), sea);
-            let wl = select(water_y, rl.y, rl.x > 0.15);
-            let wr = select(water_y, rr.y, rr.x > 0.15);
-            let wt = select(water_y, rt.y, rt.x > 0.15);
-            let wb = select(water_y, rb.y, rb.x > 0.15);
-            surf_n = normalize(vec3<f32>(wl - wr, 2.0, wt - wb));
+            water_y_m = riv.y * scale;
+            depth_m = max(water_y_m - h_m, sim_d_m);
+            let rl = sample_elevated_river(vec2<f32>(gx - 1.0, gz), sea_vox);
+            let rr = sample_elevated_river(vec2<f32>(gx + 1.0, gz), sea_vox);
+            let rt = sample_elevated_river(vec2<f32>(gx, gz - 1.0), sea_vox);
+            let rb = sample_elevated_river(vec2<f32>(gx, gz + 1.0), sea_vox);
+            let wl = select(water_y_m, rl.y * scale, rl.x > 0.15);
+            let wr = select(water_y_m, rr.y * scale, rr.x > 0.15);
+            let wt = select(water_y_m, rt.y * scale, rt.x > 0.15);
+            let wb = select(water_y_m, rb.y * scale, rb.x > 0.15);
+            surf_n = normalize(vec3<f32>(wl - wr, 2.0 * scale, wt - wb));
         } else {
-            let rl = sample_elevated_river(vec2<f32>(gx - 1.0, gz), sea).x;
-            let rr = sample_elevated_river(vec2<f32>(gx + 1.0, gz), sea).x;
-            let rt = sample_elevated_river(vec2<f32>(gx, gz - 1.0), sea).x;
-            let rb = sample_elevated_river(vec2<f32>(gx, gz + 1.0), sea).x;
+            let rl = sample_elevated_river(vec2<f32>(gx - 1.0, gz), sea_vox).x;
+            let rr = sample_elevated_river(vec2<f32>(gx + 1.0, gz), sea_vox).x;
+            let rt = sample_elevated_river(vec2<f32>(gx, gz - 1.0), sea_vox).x;
+            let rb = sample_elevated_river(vec2<f32>(gx, gz + 1.0), sea_vox).x;
             let near_river = (rl > 0.15 || rr > 0.15 || rt > 0.15 || rb > 0.15);
 
-            if (near_river && h_c > sea + 1.2) {
-                // Tuck dry riverbank skirt neatly below adjacent elevated mountain stream
-                water_y = h_c - 0.55;
-                depth = -0.55;
+            if (near_river && h_m > sea_m + 1.2 * scale) {
+                water_y_m = h_m - 0.55 * scale;
+                depth_m = -0.55 * scale;
             } else {
-                // Smooth flat ocean + coastal surf extending cleanly into BOTH beaches and vertical cliffs!
-                let sea_d = sea - h_c;
-                let coast_env = smoothstep(-2.5, 0.9, sea_d);
-                depth = max(sea_d, 0.0);
-                let surf = coastal_surf_profile(vec2<f32>(gx, gz), sea_d, time, wave_amp);
-                let swell = gerstner_swell(vec2<f32>(gx, gz), time, wave_amp, smoothstep(0.2, 4.5, depth));
-                water_y = sea + (swell.y + surf.x) * coast_env;
-                disp_xz = swell.xz * coast_env;
+                // Smooth coastal ocean + breaking surf evaluated in TRUE WORLD METERS!
+                let sea_d_m = sea_m - h_m;
+                let coast_env = smoothstep(-3.0 * scale, 1.2 * scale, sea_d_m);
+                depth_m = max(sea_d_m, 0.0);
+                let surf = coastal_surf_profile(world_xz, sea_d_m, time, wave_amp);
+                let swell = gerstner_swell(world_xz, time, wave_amp, smoothstep(0.2, 4.5, depth_m));
+                water_y_m = sea_m + (swell.y + surf.x) * coast_env;
+                disp_xz_m = swell.xz * coast_env;
                 breaker_crest = clamp(surf.y + swell.w * 0.35, 0.0, 1.0) * coast_env;
             }
         }
@@ -344,21 +343,21 @@ fn vs_main(in: WaterVertIn) -> VsOut {
         let bx = clamp(gx, 0.0, w_f - 1.0);
         let bz = clamp(gz, 0.0, d_f - 1.0);
         let s_b = sample_sim_bilinear(vec2<f32>(bx, bz));
-        let out_dist = length(vec2<f32>(gx - bx, gz - bz));
-        let edge_depth = max(s_b.y, max(sea - s_b.x, 2.5));
-        depth = mix(edge_depth, 28.0, smoothstep(0.0, 65.0, out_dist));
-        let swell = gerstner_swell(vec2<f32>(gx, gz), time, wave_amp, 1.0);
-        water_y = sea + swell.y;
-        disp_xz = swell.xz;
+        let out_dist_m = length(vec2<f32>(gx - bx, gz - bz)) * scale;
+        let edge_depth = max(s_b.y * scale, max(sea_m - s_b.x * scale, 2.5));
+        depth_m = mix(edge_depth, 28.0, smoothstep(0.0, 65.0 * scale, out_dist_m));
+        let swell = gerstner_swell(world_xz, time, wave_amp, 1.0);
+        water_y_m = sea_m + swell.y;
+        disp_xz_m = swell.xz;
         breaker_crest = swell.w * 0.25;
     }
 
-    let world_pos = vec3<f32>((gx + disp_xz.x) * scale, water_y * scale, (gz + disp_xz.y) * scale);
+    let world_pos = vec3<f32>(world_xz.x + disp_xz_m.x, water_y_m, world_xz.y + disp_xz_m.y);
 
     var out: VsOut;
     out.world_pos = world_pos;
     out.surf_normal = surf_n;
-    out.water_depth = depth;
+    out.water_depth = depth_m;
     out.velocity = vel;
     out.is_outer = is_outer;
     out.breaker_crest = breaker_crest;
@@ -444,13 +443,14 @@ fn flow_and_surf_normal(
     if (is_outer < 0.5 && sea_depth > -0.6 && sea_depth < 10.0) {
         let se = 0.25;
         let sea = frame.sun_dir.w;
-        let sc = coastal_surf_profile(xz, sea_depth, t, amp).x;
-        let d_rx = sea - sample_sim_bilinear(xz + vec2<f32>(se, 0.0)).x;
-        let d_rz = sea - sample_sim_bilinear(xz + vec2<f32>(0.0, se)).x;
+        let sc = max(frame.world_info.w, 1e-4);
+        let sc_h = coastal_surf_profile(xz, sea_depth, t, amp).x;
+        let d_rx = sea - sample_sim_bilinear((xz + vec2<f32>(se, 0.0)) / sc).x * sc;
+        let d_rz = sea - sample_sim_bilinear((xz + vec2<f32>(0.0, se)) / sc).x * sc;
         let sx = coastal_surf_profile(xz + vec2<f32>(se, 0.0), d_rx, t, amp).x;
         let sz = coastal_surf_profile(xz + vec2<f32>(0.0, se), d_rz, t, amp).x;
-        dhx += ((sx - sc) / se) * 1.45;
-        dhz += ((sz - sc) / se) * 1.45;
+        dhx += ((sx - sc_h) / se) * 1.45;
+        dhz += ((sz - sc_h) / se) * 1.45;
     }
 
     let strength = (0.34 + length(flow) * 0.28 + close_detail * 0.16) * clamp(amp * 2.2 + 0.55, 0.38, 1.95);
@@ -482,18 +482,21 @@ fn sky_reflection(dir: vec3<f32>, sun_dir: vec3<f32>) -> vec3<f32> {
 fn trace_terrain_reflection(origin: vec3<f32>, refl_dir: vec3<f32>, sun_dir: vec3<f32>) -> vec4<f32> {
     let w_f = frame.world_info.x;
     let d_f = frame.world_info.z;
+    let sc = max(frame.world_info.w, 1e-4);
     let snow_line = frame.env_extra.x;
     let sea = frame.sun_dir.w;
 
-    var t = 4.5;
+    var t = 4.5 * sc;
     for (var step = 0; step < 14; step = step + 1) {
         let p = origin + refl_dir * t;
-        if (p.x < 1.0 || p.x >= w_f - 2.0 || p.z < 1.0 || p.z >= d_f - 2.0) {
+        let gx = p.x / sc;
+        let gz = p.z / sc;
+        if (gx < 1.0 || gx >= w_f - 2.0 || gz < 1.0 || gz >= d_f - 2.0) {
             break;
         }
-        let ix = i32(p.x);
-        let iz = i32(p.z);
-        let terrain_h = sample_cell_i(ix, iz).x;
+        let ix = i32(gx);
+        let iz = i32(gz);
+        let terrain_h = sample_cell_i(ix, iz).x * sc;
         if (p.y < terrain_h) {
             let hl = sample_cell_i(ix - 1, iz).x;
             let hr = sample_cell_i(ix + 1, iz).x;
@@ -503,16 +506,16 @@ fn trace_terrain_reflection(origin: vec3<f32>, refl_dir: vec3<f32>, sun_dir: vec
             let ndl = max(dot(tn, sun_dir), 0.0);
 
             var base_c = mix(pal.rock.rgb, pal.grass.rgb, smoothstep(0.55, 0.82, tn.y));
-            let snow_m = smoothstep(snow_line - 6.0, snow_line + 8.0, terrain_h) * smoothstep(0.58, 0.84, tn.y);
+            let snow_m = smoothstep(snow_line - 6.0 * sc, snow_line + 8.0 * sc, terrain_h) * smoothstep(0.58, 0.84, tn.y);
             base_c = mix(base_c, pal.snow.rgb, snow_m);
-            let sand_m = (1.0 - smoothstep(sea + 1.0, sea + 5.0, terrain_h)) * smoothstep(0.55, 0.82, tn.y);
+            let sand_m = (1.0 - smoothstep(sea + 1.0 * sc, sea + 5.0 * sc, terrain_h)) * smoothstep(0.55, 0.82, tn.y);
             base_c = mix(base_c, pal.sand.rgb, sand_m);
 
             let lit_c = base_c * (pal.sun_color.rgb * ndl * 0.82 + pal.sky_horizon.rgb * 0.34);
-            let fade = clamp(1.0 - t / 180.0, 0.15, 1.0);
+            let fade = clamp(1.0 - t / (180.0 * sc), 0.15, 1.0);
             return vec4<f32>(lit_c, fade);
         }
-        t += 4.5 + f32(step) * 1.45;
+        t += (4.5 + f32(step) * 1.45) * sc;
     }
     return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 }
@@ -546,13 +549,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
 
-    // Exact per-pixel bilinear seabed depth for ultra-smooth surf physics!
+    // Exact per-pixel bilinear seabed depth in WORLD METERS for ultra-smooth surf physics at any km scale!
     var pixel_sea_depth = 24.0;
     var pixel_vel = in.velocity;
+    let w_scale = max(frame.world_info.w, 1e-4);
     if (in.is_outer < 0.5) {
-        let s_px = sample_sim_bilinear(pos.xz / max(frame.world_info.w, 1e-4));
-        pixel_sea_depth = max(pos.y - s_px.x, 0.0);
-        pixel_vel = sample_vel_bilinear(pos.xz / max(frame.world_info.w, 1e-4));
+        let s_px = sample_sim_bilinear(pos.xz / w_scale);
+        pixel_sea_depth = max(pos.y - s_px.x * w_scale, 0.0);
+        pixel_vel = sample_vel_bilinear(pos.xz / w_scale);
     }
     let eff_depth = select(min(max(view_thickness, 0.0), pixel_sea_depth * 2.4 + 0.15), in.water_depth * 2.2, in.is_outer > 0.5);
 
@@ -644,21 +648,25 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let organic_tex = clamp(wispy_foam * 0.74 + dissolved_lace * 0.46, 0.0, 1.0);
 
     // 1. Irregular scalloped shoreline swash lip (varies in width & density organically along the sand!)
+    let sea_m = frame.sun_dir.w;
+    let is_ocean = smoothstep(sea_m + 2.0 * w_scale, sea_m + 0.35 * w_scale, pos.y);
     let contact_d = min(max(view_thickness, 0.0), pixel_sea_depth + 0.08);
-    let lip_width = 0.16 + coast_breakup * 0.28 + surf_now.z * 0.14;
+    let lip_width = (0.16 + coast_breakup * 0.28 + surf_now.z * 0.14) * mix(0.45, 1.0, is_ocean);
     let swash_edge = (1.0 - smoothstep(0.0, lip_width, contact_d)) * (1.0 - in.is_outer)
-        * (0.45 + 0.55 * smoothstep(0.22, 0.68, organic_tex + 0.18));
-    let trail_width = 0.65 + coast_breakup * 1.35;
+        * (0.45 + 0.55 * smoothstep(0.22, 0.68, organic_tex + 0.18)) * mix(0.55, 1.0, is_ocean);
+    let trail_width = (0.65 + coast_breakup * 1.35) * mix(0.35, 1.0, is_ocean);
     let swash_trail = (1.0 - smoothstep(0.04, trail_width, contact_d)) * (1.0 - in.is_outer)
-        * smoothstep(0.36, 0.84, organic_tex * 0.78 + coast_breakup * 0.34 + surf_now.z * 0.14);
+        * smoothstep(0.36, 0.84, organic_tex * 0.78 + coast_breakup * 0.34 + surf_now.z * 0.14) * is_ocean;
 
-    // 2. Patchy breaking surf roller crests (billowing whitewater plumes + wispy trailing streaks!)
-    let roller_crest = surf_now.y * (1.0 - in.is_outer)
+    // 2. Patchy breaking surf roller crests (ocean coastline only — elevated alpine lakes stay glassy!)
+    let roller_crest = surf_now.y * (1.0 - in.is_outer) * is_ocean
         * smoothstep(0.22, 0.78, wispy_foam * 0.75 + dissolved_lace * 0.35 + surf_now.y * 0.25);
 
-    // 3. Live GPU river rapids & waterfall whitewater foam
-    let rapids_e = smoothstep(0.60, 2.4, speed) * 0.82 + smoothstep(0.07, 0.32, slope_steep) * 0.92;
-    let rapids_foam = clamp(rapids_e * smoothstep(0.24, 0.74, wispy_foam * 0.72 + dissolved_lace * 0.35 + rapids_e * 0.25), 0.0, 0.95);
+    // 3. Live GPU river rapids & cascading waterfall aerated whitewater streaks
+    let waterfall_drop = smoothstep(0.14, 0.48, slope_steep);
+    let fall_streaks = water_fbm(vec2<f32>(pos.x * 1.35 + pos.z * 0.85, pos.y * 0.55 + time * 4.2));
+    let rapids_e = smoothstep(0.55, 2.5, speed) * 0.72 + waterfall_drop * (0.48 + 0.58 * fall_streaks);
+    let rapids_foam = clamp(rapids_e * smoothstep(0.24, 0.76, wispy_foam * 0.62 + fall_streaks * 0.45 + dissolved_lace * 0.25), 0.0, 0.86);
 
     let total_foam = clamp(swash_edge * 0.78 + swash_trail * 0.68 + roller_crest * 0.92 + rapids_foam, 0.0, 0.95);
 
@@ -678,10 +686,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     );
     let final_alpha = clamp(max(edge_alpha, total_foam * smoothstep(0.002, 0.04, view_thickness)), 0.0, 1.0);
 
-    // Regional atmospheric aerial perspective
-    let fog_density = frame.style_params.y;
-    let fog_dist = max(dist - 155.0, 0.0);
-    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * 1.05), 0.0, 0.90);
+    // Regional atmospheric aerial perspective (crystal-clear up to 16km+ continents!)
+    let fog_scale = max(frame.world_info.w, 1.0);
+    let fog_density = frame.style_params.y / fog_scale;
+    let fog_dist = max(dist - 190.0 * fog_scale, 0.0);
+    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * 0.95), 0.0, 0.84);
     let sun_scatter = pow(max(dot(-view_dir, sun_dir), 0.0), 5.0);
     let fog_col = mix(pal.sky_horizon.rgb, pal.sun_color.rgb * 0.55, sun_scatter * 0.28);
     water_col = mix(water_col, fog_col, fog_f);

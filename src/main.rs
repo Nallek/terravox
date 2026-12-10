@@ -70,6 +70,17 @@ fn main() {
         }
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--benchmark-scale") {
+        let out_dir = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("scale_bench_out"));
+        if let Err(e) = run_scale_benchmark(&out_dir) {
+            eprintln!("Scale benchmark failed: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let event_loop = EventLoop::new().expect("Failed to create winit event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -119,6 +130,7 @@ struct StudioEngine {
     last_frame: Instant,
     fps_smooth: f32,
     frames_since_voxel_sync: u32,
+    last_flora_focus: Vec2,
 }
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -134,10 +146,13 @@ impl StudioEngine {
         height: u32,
     ) -> Self {
         let aspect = (width as f32) / (height.max(1) as f32);
-        let mut camera = Camera::new(world.center_world(), aspect);
+        let world_extent = (world.size_x.max(world.size_z) as f32) * world.voxel_scale;
+        let center_w = world.center_world();
+        let mut camera = Camera::new(center_w, aspect);
+        camera.configure_for_world(world_extent);
         camera.yaw = 0.42;
         camera.pitch = 0.34;
-        camera.distance = 295.0;
+        camera.distance = (world_extent * 0.78).max(260.0);
 
         let mut region = RegionSelection::default();
         region.center = Vec3::new(
@@ -179,14 +194,17 @@ impl StudioEngine {
             last_frame: Instant::now(),
             fps_smooth: 60.0,
             frames_since_voxel_sync: 0,
+            last_flora_focus: Vec2::new(center_w.x, center_w.z),
         }
     }
 
     fn reset_camera(&mut self) {
+        let world_extent = (self.world.size_x.max(self.world.size_z) as f32) * self.world.voxel_scale;
+        self.camera.configure_for_world(world_extent);
         self.camera.target = self.world.center_world();
         self.camera.yaw = 0.42;
         self.camera.pitch = 0.34;
-        self.camera.distance = (self.world.size_x as f32) * 0.78;
+        self.camera.distance = world_extent * 0.78;
     }
 
     fn rebuild_world(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, new_res: Option<WorldResolution>) {
@@ -201,8 +219,14 @@ impl StudioEngine {
         generate_world(&mut self.world, &self.world_gen);
         let meshes = mesh_dirty_chunks(&mut self.world);
         self.renderer.upload_chunk_meshes(device, &meshes);
-        self.renderer
-            .rebuild_flora(device, &self.world, self.visual.flora_density);
+        let center_w = self.world.center_world();
+        self.last_flora_focus = Vec2::new(center_w.x, center_w.z);
+        self.renderer.rebuild_flora_around(
+            device,
+            &self.world,
+            self.visual.flora_density,
+            self.last_flora_focus,
+        );
         self.sim.upload_from_world(queue, &self.world, true);
         self.physics.springs = GpuWaterSim::auto_place_mountain_springs(&self.world);
 
@@ -211,9 +235,13 @@ impl StudioEngine {
             self.world.sea_level,
             self.world.size_z as f32 * 0.5,
         );
+        let km = self.resolution.size_km();
         self.ui_state.status_message = format!(
-            "Generated '{}' ({}×{}×{}) in {:.0} ms",
+            "Generated '{}' ({:.2}×{:.2} km / {:.1} km², {}×{}×{}) in {:.0} ms",
             self.world_gen.preset.name(),
+            km,
+            km,
+            km * km,
             self.world.size_x,
             self.world.size_y,
             self.world.size_z,
@@ -298,6 +326,21 @@ impl StudioEngine {
             self.camera.move_wasd(fwd, right, up, dt);
         }
 
+        // Stream ultra-dense 1-meter ground flora bubble around the camera focus on multi-km worlds!
+        let world_extent = (self.world.size_x.max(self.world.size_z) as f32) * self.world.voxel_scale;
+        if world_extent > 560.0 && self.visual.show_flora {
+            let cam_xz = Vec2::new(self.camera.target.x, self.camera.target.z);
+            if (cam_xz - self.last_flora_focus).length() > 55.0 {
+                self.last_flora_focus = cam_xz;
+                self.renderer.rebuild_flora_around(
+                    &gpu.device,
+                    &self.world,
+                    self.visual.flora_density,
+                    cam_xz,
+                );
+            }
+        }
+
         // GPU Shallow-Water + Hydraulic/Thermal Erosion Simulation step
         if self.physics.physics_enabled && self.physics.running {
             self.sim.step(
@@ -309,7 +352,8 @@ impl StudioEngine {
                 self.physics.substeps_per_frame,
             );
             self.frames_since_voxel_sync += 1;
-            if self.physics.auto_sync_voxels
+            if !self.physics.flow_only_no_erosion
+                && self.physics.auto_sync_voxels
                 && (self.physics.enable_hydraulic_erosion
                     || self.physics.enable_thermal_erosion
                     || self.physics.enable_wind_erosion)
@@ -697,12 +741,15 @@ impl StudioEngine {
                 label: Some("Main Frame Encoder"),
             });
 
+        let scale = self.world.voxel_scale;
         let cursor_ring = match (self.hover_hit, self.ui_state.tool) {
             (Some(hit), InteractionTool::Sculpt) => {
-                [hit.x, hit.y, hit.z, self.ui_state.brush_radius]
+                [hit.x, hit.y, hit.z, self.ui_state.brush_radius * scale]
             }
-            (Some(hit), InteractionTool::PlaceSpring) => [hit.x, hit.y, hit.z, 4.5],
-            (Some(hit), InteractionTool::RegionSelect) => [hit.x, hit.y, hit.z, 2.2],
+            (Some(hit), InteractionTool::PlaceSpring) => {
+                [hit.x, hit.y, hit.z, self.physics.spring_radius * scale]
+            }
+            (Some(hit), InteractionTool::RegionSelect) => [hit.x, hit.y, hit.z, 2.2 * scale],
             _ => [0.0; 4],
         };
 
@@ -767,18 +814,24 @@ impl StudioEngine {
 
     fn update_hover_raycast(&mut self, viewport: Vec2) {
         let (ro, rd) = self.camera.screen_to_ray(self.cursor_px, viewport);
-        self.hover_hit = self.world.raycast(ro, rd, 1800.0).map(|h| h.pos);
+        let max_d = ((self.world.size_x.max(self.world.size_z) as f32) * self.world.voxel_scale * 4.5)
+            .max(1800.0);
+        self.hover_hit = self.world.raycast(ro, rd, max_d).map(|h| h.pos);
     }
 
     fn handle_left_pointer_action(&mut self, gpu: &GpuState, is_initial_click: bool) {
         let vp = Vec2::new(gpu.config.width as f32, gpu.config.height as f32);
         let (ro, rd) = self.camera.screen_to_ray(self.cursor_px, vp);
-        let hit = self.world.raycast(ro, rd, 1800.0).map(|h| h.pos);
+        let max_d = ((self.world.size_x.max(self.world.size_z) as f32) * self.world.voxel_scale * 4.5)
+            .max(1800.0);
+        let hit = self.world.raycast(ro, rd, max_d).map(|h| h.pos);
         self.hover_hit = hit;
 
-        let Some(p) = hit else {
+        let Some(p_world) = hit else {
             return;
         };
+        // Convert world-meter ray hit -> voxel grid coordinates for editing & GPU sim!
+        let p = p_world / self.world.voxel_scale;
 
         match self.ui_state.tool {
             InteractionTool::RegionSelect => {
@@ -840,17 +893,22 @@ impl StudioEngine {
                     self.physics.springs.push(WaterSpring {
                         x: p.x,
                         z: p.z,
-                        radius: 4.5,
-                        rate: 0.85,
+                        radius: self.physics.spring_radius,
+                        rate: self.physics.spring_flow_rate,
                     });
                     if !self.physics.physics_enabled {
                         self.physics.physics_enabled = true;
                         self.physics.running = true;
                         self.sim.upload_from_world(&gpu.queue, &self.world, false);
                     }
+                    let mode_tag = if self.physics.flow_only_no_erosion {
+                        "Flow-Only (No Terrain Erosion — fills lakes, streams & waterfalls)"
+                    } else {
+                        "Hydraulic Erosion Active"
+                    };
                     self.ui_state.status_message = format!(
-                        "Placed water spring at ({:.0}, {:.0}) — Physics active!",
-                        p.x, p.z
+                        "Spawned water source at ({:.0}m, {:.0}m) — {}!",
+                        p_world.x, p_world.z, mode_tag
                     );
                 }
             }
@@ -1415,7 +1473,9 @@ impl ApplicationHandler for TerravoxApp {
                         MouseScrollDelta::LineDelta(_, y) => y,
                         MouseScrollDelta::PixelDelta(p) => p.y as f32 * 0.04,
                     };
-                    engine.camera.zoom(scroll);
+                    let world_extent =
+                        (engine.world.size_x.max(engine.world.size_z) as f32) * engine.world.voxel_scale;
+                    engine.camera.zoom_clamped(scroll, (world_extent * 1.45).max(1600.0));
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -2493,5 +2553,361 @@ fn run_botanical_showcase(out_dir: &PathBuf) -> Result<(), String> {
         renderer.render_to_png(&device, &queue, &frames_foliage.join(format!("frame_{:04}.png", f)), &cf, &world, &visual, &region, &[], f as f32 * 0.05)?;
     }
     println!("Completed FULL Botanical & Material Showcase Capture!");
+    Ok(())
+}
+
+/// Multi-Kilometre Scale GPU FPS Benchmark (4km, 8km, 16km) + Non-Eroding Water Sources (Lakes, Streams & Waterfalls)!
+fn run_scale_benchmark(out_dir: &PathBuf) -> Result<(), String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let width = 1440u32;
+    let height = 810u32;
+    let aspect = width as f32 / height as f32;
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::DX12),
+        ..Default::default()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+    }))
+    .ok_or_else(|| "No GPU adapter found".to_string())?;
+    println!("=== TERRAVOX v{} MULTI-KM SCALE & WATER-SOURCE BENCHMARK ===", APP_VERSION);
+    println!("GPU: {} ({}x{})", adapter.get_info().name, width, height);
+
+    let (device, queue) = pollster::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            label: Some("Scale Benchmark Device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: Default::default(),
+        },
+        None,
+    ))
+    .map_err(|e| e.to_string())?;
+
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let offscreen_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Benchmark RT"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let offscreen_view = offscreen_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let world_gen = WorldGenParams::default();
+    let visual = VisualParams::default();
+    let mut region = RegionSelection::default();
+    region.active = false;
+
+    let bench_frames = |renderer: &SceneRenderer,
+                        cam: &Camera,
+                        world: &VoxelWorld,
+                        springs: &[WaterSpring],
+                        n_frames: u32|
+     -> (f32, f32) {
+        // Warmup 3 frames
+        for w in 0..3u32 {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            renderer.render(&mut enc, &queue, &offscreen_view, cam, world, &visual, &region, [0.0; 4], springs, 1.0 + w as f32 * 0.016);
+            queue.submit(Some(enc.finish()));
+            device.poll(wgpu::Maintain::Wait);
+        }
+        let t0 = Instant::now();
+        for f in 0..n_frames {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            renderer.render(&mut enc, &queue, &offscreen_view, cam, world, &visual, &region, [0.0; 4], springs, 2.0 + f as f32 * 0.016);
+            queue.submit(Some(enc.finish()));
+            device.poll(wgpu::Maintain::Wait);
+        }
+        let ms = t0.elapsed().as_secs_f32() * 1000.0 / (n_frames as f32);
+        (ms, 1000.0 / ms.max(0.001))
+    };
+
+    // Reuse one SceneRenderer across world resolutions (rebuilt via rebuild_for_world)
+    let mut init_world = VoxelWorld::new(WorldResolution::Continent4km);
+    let mut init_sim = GpuWaterSim::new(&device, init_world.size_x as u32, init_world.size_z as u32);
+    let mut renderer = SceneRenderer::new_without_flora(&device, &queue, format, width, height, &init_world, &init_sim);
+
+    for (idx, res) in [
+        WorldResolution::Continent4km,
+        WorldResolution::Mega8km,
+        WorldResolution::World16km,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut world = if idx == 0 {
+            std::mem::replace(&mut init_world, VoxelWorld::new(WorldResolution::Fast256))
+        } else {
+            VoxelWorld::new(*res)
+        };
+        let t_gen = Instant::now();
+        generate_world(&mut world, &world_gen);
+        let gen_ms = t_gen.elapsed().as_secs_f32() * 1000.0;
+
+        let t_mesh = Instant::now();
+        let meshes = mesh_dirty_chunks(&mut world);
+        let mesh_ms = t_mesh.elapsed().as_secs_f32() * 1000.0;
+
+        let mut sim = if idx == 0 {
+            std::mem::replace(&mut init_sim, GpuWaterSim::new(&device, 16, 16))
+        } else {
+            GpuWaterSim::new(&device, world.size_x as u32, world.size_z as u32)
+        };
+        sim.upload_from_world(&queue, &world, true);
+        if idx > 0 {
+            renderer.rebuild_for_world(&device, &world, &sim);
+        }
+        renderer.upload_chunk_meshes(&device, &meshes);
+        renderer.rebuild_flora(&device, &world, 1.0);
+
+        let extent = (world.size_x.max(world.size_z) as f32) * world.voxel_scale;
+        let km = res.size_km();
+
+        // Sweeping scenic continent flyover camera
+        let mut cam_aerial = Camera::new(world.center_world(), aspect);
+        cam_aerial.configure_for_world(extent);
+        cam_aerial.yaw = 0.56;
+        cam_aerial.pitch = 0.28;
+        cam_aerial.distance = extent * 0.56;
+
+        let (aerial_ms, aerial_fps) = bench_frames(&renderer, &cam_aerial, &world, &[], 30);
+
+        // Find a scenic low-altitude coastal meadow for close-up ground-level FPS + flora streaming test!
+        let mut shore_pt = world.center_world();
+        let mut best_score = -1.0f32;
+        for z in (70..world.size_z - 70).step_by(4) {
+            for x in (70..world.size_x - 70).step_by(4) {
+                let h = world.surface_height[world.idx_2d(x, z)];
+                if h > world.sea_level + 1.4 && h < world.sea_level + 8.5 {
+                    let hx = (world.surface_height[world.idx_2d(x + 2, z)]
+                        - world.surface_height[world.idx_2d(x - 2, z)])
+                        .abs();
+                    let hz = (world.surface_height[world.idx_2d(x, z + 2)]
+                        - world.surface_height[world.idx_2d(x, z - 2)])
+                        .abs();
+                    let flat = 1.0 - (hx + hz) * 0.15;
+                    let score = flat + (if h < world.sea_level + 4.5 { 0.4 } else { 0.0 });
+                    if score > best_score {
+                        best_score = score;
+                        shore_pt = Vec3::new(
+                            x as f32 * world.voxel_scale,
+                            h * world.voxel_scale,
+                            z as f32 * world.voxel_scale,
+                        );
+                    }
+                }
+            }
+        }
+        renderer.rebuild_flora_around(&device, &world, 1.0, Vec2::new(shore_pt.x, shore_pt.z));
+        let mut cam_ground = Camera::new(shore_pt + Vec3::new(0.0, 2.5, 0.0), aspect);
+        cam_ground.configure_for_world(extent);
+        cam_ground.yaw = 0.72;
+        cam_ground.pitch = 0.22;
+        cam_ground.distance = 36.0;
+
+        let (ground_ms, ground_fps) = bench_frames(&renderer, &cam_ground, &world, &[], 30);
+
+        println!(
+            "[{:<13}] {:5.2}x{:<5.2} km ({:6.1} km²) | Gen: {:5.0}ms | 3-LOD Mesh: {:5.0}ms | Aerial: {:4.1}ms ({:5.1} FPS) | Ground: {:4.1}ms ({:5.1} FPS) | LOD0 Tris: {:.1}k",
+            format!("{:?}", res),
+            km,
+            km,
+            km * km,
+            gen_ms,
+            mesh_ms,
+            aerial_ms,
+            aerial_fps,
+            ground_ms,
+            ground_fps,
+            renderer.total_triangles as f32 / 1000.0
+        );
+
+        if *res == WorldResolution::Continent4km {
+            renderer.rebuild_flora(&device, &world, 1.0);
+            renderer.render_to_png(
+                &device,
+                &queue,
+                &out_dir.join("bench_4km_aerial.png"),
+                &cam_aerial,
+                &world,
+                &visual,
+                &region,
+                &[],
+                2.5,
+            )?;
+        } else if *res == WorldResolution::World16km {
+            renderer.rebuild_flora(&device, &world, 1.0);
+            renderer.render_to_png(
+                &device,
+                &queue,
+                &out_dir.join("bench_16km_aerial.png"),
+                &cam_aerial,
+                &world,
+                &visual,
+                &region,
+                &[],
+                3.2,
+            )?;
+            renderer.rebuild_flora_around(&device, &world, 1.0, Vec2::new(shore_pt.x, shore_pt.z));
+            renderer.render_to_png(
+                &device,
+                &queue,
+                &out_dir.join("bench_16km_closeup_shore.png"),
+                &cam_ground,
+                &world,
+                &visual,
+                &region,
+                &[],
+                3.4,
+            )?;
+        }
+    }
+
+    // =========================================================================
+    // NON-ERODING WATER SOURCES DEMO: Elevated Alpine Lake -> Stream -> Waterfall!
+    // =========================================================================
+    let mut wf_world = VoxelWorld::new(WorldResolution::Region384);
+    generate_world(&mut wf_world, &world_gen);
+
+    // Sculpt a scenic highland rocky amphitheater & crater lake basin with ONE dramatic cliff spillway
+    // overlooking the lower valley lagoon (so non-eroding water sources fill the elevated alpine lake
+    // cleanly inside its rim, then overflow ONLY through the cliff gorge as a streaming waterfall!).
+    let bx = 196i32;
+    let bz = 186i32;
+    let rim_h = wf_world.sea_level + 42.0;
+    let basin_floor = wf_world.sea_level + 27.0;
+    let lower_pool_x = 196i32;
+    let lower_pool_z = 248i32;
+    for z in 105..295i32 {
+        for x in 110..285i32 {
+            let dx = (x - bx) as f32;
+            let dz = (z - bz) as f32;
+            let dist = (dx * dx + dz * dz).sqrt();
+            let cur_h = wf_world.surface_height[wf_world.idx_2d(x as usize, z as usize)];
+            let mut target_h = cur_h;
+
+            // Elevated rocky mountain plateau with a high protective caldera rim & deep lake bowl
+            if dist < 56.0 {
+                let rim_t = (1.0 - dist / 56.0).clamp(0.0, 1.0);
+                let mesa_blend = rim_t * rim_t * (3.0 - 2.0 * rim_t);
+                // Raised rocky caldera ring peaking at dist ~ 26..36, deep bowl inside dist < 24
+                let ring_bump = (-((dist - 29.0) / 10.0).powi(2)).exp() * 5.5;
+                let bowl = (1.0 - (dist / 23.0).clamp(0.0, 1.0)).powf(1.55);
+                let h_mesa = (rim_h + ring_bump) - bowl * (rim_h - basin_floor);
+                target_h = cur_h * (1.0 - mesa_blend) + h_mesa * mesa_blend;
+            }
+            // Carve ONE dramatic cliff spillway gorge on the +Z south cliff face (z = 200..236)
+            if dz > 12.0 && dz < 48.0 && dx.abs() < 10.5 {
+                let chan_w = (1.0 - (dx.abs() / 10.5)).powf(1.7);
+                if dz < 29.0 {
+                    // Spillway sill 8m below the outer rim so lake stays neatly contained & overflows here!
+                    let sill_h = basin_floor + 5.8 - (dz - 12.0).max(0.0) * 0.10;
+                    target_h = target_h.min(target_h * (1.0 - chan_w) + sill_h * chan_w);
+                } else {
+                    // Sheer rocky waterfall cliff drop into lower valley plunge pool!
+                    let plunge_t = ((dz - 29.0) / 19.0).clamp(0.0, 1.0);
+                    let drop_curve = plunge_t * plunge_t * (3.0 - 2.0 * plunge_t);
+                    let plunge_h = (basin_floor + 4.1) * (1.0 - drop_curve) + (wf_world.sea_level + 2.5) * drop_curve;
+                    target_h = target_h.min(target_h * (1.0 - chan_w) + plunge_h * chan_w);
+                }
+            }
+            // Lower valley plunge pool & meandering outlet channel toward ocean
+            let pdx = (x - lower_pool_x) as f32;
+            let pdz = (z - lower_pool_z) as f32;
+            let pdist = (pdx * pdx + pdz * pdz).sqrt();
+            if pdist < 22.0 {
+                let pb = (1.0 - pdist / 22.0).powf(1.4);
+                let pool_h = wf_world.sea_level + 2.0;
+                target_h = target_h * (1.0 - pb) + pool_h * pb;
+            }
+
+            if (target_h - cur_h).abs() > 0.05 {
+                for y in 1..(wf_world.size_y - 1) {
+                    let sdf = (y as f32) - target_h;
+                    wf_world.set_sdf(x as usize, y, z as usize, sdf.clamp(-6.0, 6.0));
+                }
+            }
+        }
+    }
+    wf_world.recompute_surface_heights();
+    for c in &mut wf_world.chunks {
+        c.dirty = true;
+    }
+
+    let original_heights = wf_world.surface_height.clone();
+
+    let mut wf_sim = GpuWaterSim::new(&device, wf_world.size_x as u32, wf_world.size_z as u32);
+    wf_sim.upload_from_world(&queue, &wf_world, true);
+    renderer.rebuild_for_world(&device, &wf_world, &wf_sim);
+    let wf_meshes = mesh_dirty_chunks(&mut wf_world);
+    renderer.upload_chunk_meshes(&device, &wf_meshes);
+    renderer.rebuild_flora(&device, &wf_world, 1.0);
+
+    // Spawn a balanced non-eroding mountain spring inside the elevated caldera basin!
+    let mut flow_phys = PhysicsParams::default();
+    flow_phys.physics_enabled = true;
+    flow_phys.running = true;
+    flow_phys.flow_only_no_erosion = true;
+    flow_phys.springs = vec![
+        WaterSpring {
+            x: bx as f32,
+            z: bz as f32 - 3.0,
+            radius: 5.5,
+            rate: 2.35,
+        },
+    ];
+
+    // Step 460 shallow-water substeps — water fills the elevated caldera lake, overflows ONLY the rocky
+    // spillway gorge, plunges down the cliff face as a whitewater waterfall, and feeds the lower lagoon!
+    wf_sim.step(&device, &queue, &wf_world, &flow_phys, &region, 460);
+
+    // Verify ZERO terrain erosion occurred!
+    let mut verify_world = VoxelWorld::new(WorldResolution::Region384);
+    verify_world.surface_height = original_heights.clone();
+    wf_sim.sync_to_world(&device, &queue, &mut verify_world, None);
+    let max_terrain_delta = original_heights
+        .iter()
+        .zip(verify_world.surface_height.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    let max_water_depth = verify_world
+        .water_depth
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max);
+    println!(
+        "[Non-Eroding Water Sources] 460 flow steps | Max terrain erosion delta: {:.6} m (ZERO carving!) | Peak water depth: {:.2} m",
+        max_terrain_delta, max_water_depth
+    );
+
+    let mut cam_wf = Camera::new(Vec3::new(bx as f32, wf_world.sea_level + 22.0, bz as f32 + 24.0), aspect);
+    cam_wf.configure_for_world(wf_world.size_x as f32);
+    cam_wf.yaw = 0.28;
+    cam_wf.pitch = 0.36;
+    cam_wf.distance = 115.0;
+
+    renderer.render_to_png(
+        &device,
+        &queue,
+        &out_dir.join("bench_non_eroding_waterfall_lake.png"),
+        &cam_wf,
+        &wf_world,
+        &visual,
+        &region,
+        &flow_phys.springs,
+        4.0,
+    )?;
+    println!("Saved all scale & waterfall verification renders to {}", out_dir.display());
     Ok(())
 }

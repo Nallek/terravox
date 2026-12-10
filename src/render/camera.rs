@@ -73,16 +73,59 @@ impl Camera {
         self.target += fwd_xz * (delta_y * scale);
     }
 
-    pub fn zoom(&mut self, scroll_delta: f32) {
+    pub fn configure_for_world(&mut self, world_extent_m: f32) {
+        self.near = (world_extent_m * 0.00025).clamp(0.4, 2.0);
+        self.far = (world_extent_m * 4.5).max(3200.0);
+    }
+
+    pub fn zoom_clamped(&mut self, scroll_delta: f32, max_dist: f32) {
         let factor = (1.0 - scroll_delta * 0.11).clamp(0.5, 1.8);
-        self.distance = (self.distance * factor).clamp(18.0, 720.0);
+        self.distance = (self.distance * factor).clamp(12.0, max_dist.max(720.0));
+    }
+
+    pub fn zoom(&mut self, scroll_delta: f32) {
+        self.zoom_clamped(scroll_delta, 4800.0);
     }
 
     pub fn move_wasd(&mut self, fwd: f32, right: f32, up: f32, dt: f32) {
-        let speed = (self.distance * 0.72).clamp(25.0, 260.0) * dt;
+        let speed = (self.distance * 0.78).clamp(22.0, 1400.0) * dt;
         let f = Vec3::new(self.forward().x, 0.0, self.forward().z).normalize_or_zero();
         let r = self.right();
         self.target += (f * fwd + r * right + Vec3::Y * up) * speed;
+    }
+
+    /// Extract 6 normalized Gribb-Hartmann view frustum planes (ax + by + cz + d >= 0 inside)
+    pub fn frustum_planes(&self) -> [Vec4; 6] {
+        let m = self.view_proj();
+        let r0 = m.row(0);
+        let r1 = m.row(1);
+        let r2 = m.row(2);
+        let r3 = m.row(3);
+        let raw = [
+            r3 + r0, // Left
+            r3 - r0, // Right
+            r3 + r1, // Bottom
+            r3 - r1, // Top
+            r2,      // Near (wgpu [0..1] depth!)
+            r3 - r2, // Far
+        ];
+        raw.map(|p| {
+            let len = p.truncate().length().max(1e-6);
+            p / len
+        })
+    }
+
+    /// Fast AABB vs 6-plane frustum intersection test (returns false only if completely outside!)
+    pub fn aabb_visible(planes: &[Vec4; 6], min: Vec3, max: Vec3) -> bool {
+        for p in planes {
+            let px = if p.x >= 0.0 { max.x } else { min.x };
+            let py = if p.y >= 0.0 { max.y } else { min.y };
+            let pz = if p.z >= 0.0 { max.z } else { min.z };
+            if p.x * px + p.y * py + p.z * pz + p.w < 0.0 {
+                return false;
+            }
+        }
+        true
     }
 
     /// Convert pixel cursor coordinates (0..width, 0..height) to a world-space ray (origin, unit dir)

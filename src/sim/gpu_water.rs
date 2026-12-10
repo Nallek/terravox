@@ -13,11 +13,21 @@ pub struct WaterSpring {
     pub rate: f32,
 }
 
+fn default_spring_flow() -> f32 {
+    1.8
+}
+fn default_spring_radius() -> f32 {
+    3.5
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhysicsParams {
     /// Master toggle: false = Fast Non-Physics mode, true = Live GPU Physics Simulation
     pub physics_enabled: bool,
     pub running: bool,
+    /// Non-eroding realistic water flow mode: fills elevated lakes, streams & waterfalls with ZERO terrain carving!
+    #[serde(default)]
+    pub flow_only_no_erosion: bool,
     pub enable_hydraulic_erosion: bool,
     pub enable_thermal_erosion: bool,
     pub enable_wind_erosion: bool,
@@ -37,6 +47,10 @@ pub struct PhysicsParams {
     pub wind_erosion_rate: f32,
     pub wind_deposition_rate: f32,
     pub auto_sync_voxels: bool,
+    #[serde(default = "default_spring_flow")]
+    pub spring_flow_rate: f32,
+    #[serde(default = "default_spring_radius")]
+    pub spring_radius: f32,
     pub springs: Vec<WaterSpring>,
 }
 
@@ -45,6 +59,7 @@ impl Default for PhysicsParams {
         Self {
             physics_enabled: false,
             running: true,
+            flow_only_no_erosion: false,
             enable_hydraulic_erosion: true,
             enable_thermal_erosion: true,
             enable_wind_erosion: true,
@@ -64,6 +79,8 @@ impl Default for PhysicsParams {
             wind_erosion_rate: 0.42,
             wind_deposition_rate: 0.55,
             auto_sync_voxels: true,
+            spring_flow_rate: 1.8,
+            spring_radius: 3.5,
             springs: Vec::new(),
         }
     }
@@ -372,10 +389,11 @@ impl GpuWaterSim {
         }
 
         let mut flags = 0u32;
-        if params.enable_hydraulic_erosion {
+        let flow_only = params.flow_only_no_erosion;
+        if !flow_only && params.enable_hydraulic_erosion {
             flags |= 1;
         }
-        if params.enable_thermal_erosion {
+        if !flow_only && params.enable_thermal_erosion {
             flags |= 2;
         }
         if params.simulate_region_only && region.active {
@@ -384,7 +402,7 @@ impl GpuWaterSim {
         if region.shape == RegionShape::Box {
             flags |= 8;
         }
-        if params.enable_wind_erosion {
+        if !flow_only && params.enable_wind_erosion {
             flags |= 16;
         }
 
@@ -409,12 +427,16 @@ impl GpuWaterSim {
             flags,
             dt: params.dt,
             gravity: params.gravity,
-            rain_rate: params.rain_rate,
-            evaporation: params.evaporation,
+            rain_rate: if flow_only { 0.0 } else { params.rain_rate },
+            evaporation: if flow_only {
+                (params.evaporation * 0.28).min(0.004)
+            } else {
+                params.evaporation
+            },
             sediment_capacity: params.sediment_capacity,
-            erosion_rate: params.erosion_rate,
-            deposition_rate: params.deposition_rate,
-            thermal_rate: params.thermal_rate,
+            erosion_rate: if flow_only { 0.0 } else { params.erosion_rate },
+            deposition_rate: if flow_only { 0.0 } else { params.deposition_rate },
+            thermal_rate: if flow_only { 0.0 } else { params.thermal_rate },
             talus_angle: params.talus_angle,
             sea_level: world.sea_level,
             min_height: 2.0,
@@ -430,9 +452,14 @@ impl GpuWaterSim {
                 wind_dx,
                 wind_dz,
                 params.wind_strength,
-                params.wind_erosion_rate,
+                if flow_only { 0.0 } else { params.wind_erosion_rate },
             ],
-            wind_extra: [params.wind_deposition_rate, 0.0, 0.0, 0.0],
+            wind_extra: [
+                if flow_only { 0.0 } else { params.wind_deposition_rate },
+                0.0,
+                0.0,
+                0.0,
+            ],
             springs: springs_arr,
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));

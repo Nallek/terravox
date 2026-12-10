@@ -400,8 +400,9 @@
 <body>
   <header>
     <div class="container nav">
-      <div class="brand">TERRAVOX <span>STUDIO v0.7.0</span></div>
+      <div class="brand">TERRAVOX <span>STUDIO v0.8.0</span></div>
       <div class="nav-links">
+        <a href="#scale-water" style="color: var(--accent); font-weight: 700;">16km &amp; Waterfalls</a>
         <a href="botanical.html" style="color: var(--gold); font-weight: 700;">10 Trees &amp; Foliage</a>
         <a href="#closeup-pom">Surf &amp; PBR</a>
         <a href="#detail-slider">Detail Slider</a>
@@ -425,20 +426,20 @@
 
       <div class="metrics">
         <div class="metric">
+          <div class="val">268 km&sup2;</div>
+          <div class="lbl">16.4 &times; 16.4 km Open Worlds @ 89&ndash;166 FPS</div>
+        </div>
+        <div class="metric">
+          <div class="val">0.00 m</div>
+          <div class="lbl">Non-Eroding Water Sources (Lakes &amp; Waterfalls)</div>
+        </div>
+        <div class="metric">
           <div class="val">20 Species</div>
           <div class="lbl">10 Detailed Trees &amp; 10 Assorted Foliage</div>
         </div>
         <div class="metric">
           <div class="val">512px PBR</div>
-          <div class="lbl">7 Procedural Material Texture Arrays</div>
-        </div>
-        <div class="metric">
-          <div class="val">~4.7s</div>
-          <div class="lbl">Fast Startup + Live Progress Screen</div>
-        </div>
-        <div class="metric">
-          <div class="val">.GLB</div>
-          <div class="lbl">Chunked Meshes + Water Surface</div>
+          <div class="lbl">7 Procedural Materials &bull; .GLB Export</div>
         </div>
       </div>
 
@@ -453,6 +454,66 @@
         <div class="video-caption">
           <div><strong>360&deg; High-Fidelity Regional Flyover</strong> &mdash; 3D parallax micro-relief, chiseled alpine crags, 4K PCF shadows, and shoaling coastal surf.</div>
           <div>RTX 3060 Ti (1280&times;720 @ 30fps)</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="scale-water">
+      <div class="sec-head">
+        <h2>New in v0.8.0: 16.4 &times; 16.4 km (268 km&sup2;) Worlds &amp; Non-Eroding Water Sources</h2>
+        <p>
+          With <strong>6-plane view-frustum culling</strong>, <strong>3-tier Surface Nets chunk LOD</strong>,
+          <strong>camera-adaptive texel-snapped 4K shadows</strong>, and <strong>camera-centered 1 m flora streaming</strong>,
+          Terravox Studio scales smoothly from intimate 0.26 km scenes all the way to colossal
+          <strong>16.38 &times; 16.38 km (268.4 km&sup2;)</strong> open worlds at <strong>75&ndash;166 FPS</strong> on an RTX 3060 Ti.
+          Plus, spawn <strong>Flow-Only Water Sources</strong> that simulate realistic gravity flow without carving terrain &mdash;
+          filling elevated alpine lakes, snaking into streams, and plunging down cliffs as aerated whitewater waterfalls.
+        </p>
+      </div>
+
+      <div class="metrics" style="margin-bottom: 22px;">
+        <div class="metric">
+          <div class="val">75 / 97 FPS</div>
+          <div class="lbl">4.10 &times; 4.10 km (16.8 km&sup2;) &bull; Aerial / Ground</div>
+        </div>
+        <div class="metric">
+          <div class="val">100 / 101 FPS</div>
+          <div class="lbl">8.19 &times; 8.19 km (67.1 km&sup2;) &bull; Aerial / Ground</div>
+        </div>
+        <div class="metric">
+          <div class="val">166 / 89 FPS</div>
+          <div class="lbl">16.38 &times; 16.38 km (268.4 km&sup2;) &bull; Aerial / Ground</div>
+        </div>
+        <div class="metric">
+          <div class="val">~205 ms</div>
+          <div class="lbl">Full 512&sup2; Generation + 3-LOD Meshing</div>
+        </div>
+      </div>
+
+      <div class="stage-grid">
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/v080_non_eroding_waterfall_lake.png" alt="Non-Eroding Water Source forming Elevated Alpine Crater Lake and Cascading Waterfall" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">Flow-Only Water Sources (0.000 m Erosion)</div>
+            <h3>Elevated Alpine Lake &amp; Cliff Waterfall</h3>
+            <p>A single non-eroding mountain spring fills the highland crater into a turquoise lake, overflows the rocky notch, and tumbles down bare granite as an aerated waterfall into the plunge pool below.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/v080_4km_continent.png" alt="4.10 km x 4.10 km (16.8 km2) Frustum-Culled LOD Continent" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">4.10 &times; 4.10 km (16.8 km&sup2;) &bull; 75&ndash;97 FPS</div>
+            <h3>Frustum-Culled 3-LOD Archipelago</h3>
+            <p>Full 6-plane frustum culling and automatic 3-level Surface Nets chunk LOD keep frame times around 10&ndash;13 ms while preserving crisp golden coves, alpine ridges, and forests.</p>
+          </div>
+        </div>
+        <div class="shot-card" onclick="openLightbox(this)">
+          <img src="media/v080_16km_closeup.png" alt="Ground-Level 1m Streamed Flora and 512px PBR Sand on a 16.38 km Open World" loading="lazy" />
+          <div class="shot-meta">
+            <div class="shot-tag">16.38 &times; 16.38 km (268 km&sup2;) &bull; 89 FPS Ground</div>
+            <h3>1 m Streamed Flora on a 268 km&sup2; World</h3>
+            <p>Even on a 16.4 km open world, zooming down to the coast automatically streams 1-meter swaying sea oats, wildflowers, 3D trees, and 512 px PBR sand ripples right around the camera.</p>
+          </div>
         </div>
       </div>
     </section>

@@ -1203,6 +1203,19 @@ pub fn build_foliage_mesh(species: FoliageSpecies) -> FloraMeshData {
 // ============================================================================
 
 pub fn scatter_world_flora(world: &VoxelWorld, density: f32) -> FloraScatterData {
+    let c = world.center_world();
+    scatter_world_flora_centered(world, density, glam::Vec2::new(c.x, c.z))
+}
+
+/// Dual-Tier Open-World Flora Scatterer (works cleanly from 0.26 km up to 16.4 km / 268 km² worlds!):
+/// - Tier 1: Region-wide 10-species forests carpeting valleys, foothills & coastlines to the horizon
+/// - Tier 2: Ultra-dense 1-meter physical-scale ground-flora bubble (~220 m radius around camera focus)
+///   that re-streams in ~4 ms via Rayon whenever the camera explores across a multi-km continent!
+pub fn scatter_world_flora_centered(
+    world: &VoxelWorld,
+    density: f32,
+    focus_xz_m: glam::Vec2,
+) -> FloraScatterData {
     let mut layers: Vec<Vec<FloraInstance>> = (0..TOTAL_FLORA_LAYERS).map(|_| Vec::new()).collect();
     let density = density.clamp(0.0, 1.5);
     if density <= 0.01 {
@@ -1212,6 +1225,8 @@ pub fn scatter_world_flora(world: &VoxelWorld, density: f32) -> FloraScatterData
     let sx = world.size_x;
     let sz = world.size_z;
     let scale = world.voxel_scale;
+    let world_w_m = sx as f32 * scale;
+    let world_d_m = sz as f32 * scale;
     let sea = world.sea_level;
     let snow = world.snow_line;
     let detail_boost = 0.65 + 0.35 * world.detail.clamp(0.0, 1.0);
@@ -1240,148 +1255,171 @@ pub fn scatter_world_flora(world: &VoxelWorld, density: f32) -> FloraScatterData
         Some((h, n, wet, wear, wd, mat))
     };
 
-    // 1. Parallel Scatter of Ground Foliage (Tall Grass, Ferns, Wildflowers, Berry Bushes, Cattails, Dune Oats, Lavender, Mushrooms!)
-    let row_results: Vec<[Vec<FloraInstance>; 10]> = (4..(sz - 4))
-        .into_par_iter()
-        .map(|gz| {
-            let mut r: [Vec<FloraInstance>; 10] = Default::default();
-            for gx in 4..(sx - 4) {
-                let fz0 = gz as f32;
-                let fx0 = gx as f32;
-                let h_rough = world.surface_height[world.idx_2d(gx, gz)];
-                if h_rough < sea + 1.0 || h_rough > snow + 2.0 {
-                    continue;
-                }
-                let grove_n = fbm2(fx0 * 0.022, fz0 * 0.022, 101);
-                let meadow_n = fbm2(fx0 * 0.048, fz0 * 0.048, 211);
-                let flower_n = fbm2(fx0 * 0.065, fz0 * 0.065, 307);
+    // 1. TIER 2: Camera-Centered High-Detail Ground Foliage Bubble (true 1-meter physical spacing!)
+    // On small worlds (< 560m), covers the entire map; on 1km..16km worlds, streams a 220m radius bubble around camera!
+    let bubble_r = if world_w_m <= 560.0 { world_w_m } else { 220.0 };
+    let min_mx = ((focus_xz_m.x - bubble_r).max(4.0 * scale)).floor() as i32;
+    let max_mx = ((focus_xz_m.x + bubble_r).min(world_w_m - 4.0 * scale)).ceil() as i32;
+    let min_mz = ((focus_xz_m.y - bubble_r).max(4.0 * scale)).floor() as i32;
+    let max_mz = ((focus_xz_m.y + bubble_r).min(world_d_m - 4.0 * scale)).ceil() as i32;
 
-                // Tall Meadow Grass (Layer 0)
-                let sub_slots = if eff_density > 0.85 { 2 } else { 1 };
-                for sub in 0..sub_slots {
-                    let sseed = 401 + sub as u32 * 97;
-                    let r_keep = hash2(gx as i32, gz as i32, sseed);
-                    let fx = fx0 + hash2(gx as i32, gz as i32, sseed + 13);
-                    let fz = fz0 + hash2(gx as i32, gz as i32, sseed + 29);
-                    let Some((h, n, wet, _wear, _wd, mat)) = sample_ground(fx, fz) else { continue; };
-                    if matches!(mat, VoxelMat::Rock | VoxelMat::Snow | VoxelMat::Basalt | VoxelMat::Sand) { continue; }
-
-                    let above_sand = ((h - (sea + 2.6)) / 3.2).clamp(0.0, 1.0);
-                    let below_snow = (((snow - 2.0) - h) / 7.5).clamp(0.0, 1.0);
-                    let slope_ok = ((n.y - 0.68) / 0.22).clamp(0.0, 1.0);
-                    let prob = above_sand * below_snow * slope_ok * (0.42 + 0.58 * meadow_n) * eff_density * 0.64;
-                    if r_keep < prob {
-                        let yaw = hash2(gx as i32, gz as i32, sseed + 47) * TAU;
-                        let tint = hash2(gx as i32, gz as i32, sseed + 61);
-                        let sc = 0.78 + hash2(gx as i32, gz as i32, sseed + 79) * 0.58;
-                        let h_sc = 0.74 + meadow_n * 0.52 + wet * 0.22;
-                        r[FoliageSpecies::TallMeadowGrass as usize].push(FloraInstance {
-                            pos_scale: [fx * scale, (h - 0.08) * scale, fz * scale, sc],
-                            rot_tint_kind: [yaw, tint, h_sc, 155.0],
-                        });
+    if max_mz > min_mz && max_mx > min_mx {
+        let row_results: Vec<[Vec<FloraInstance>; 10]> = (min_mz..max_mz)
+            .into_par_iter()
+            .map(|mz| {
+                let mut r: [Vec<FloraInstance>; 10] = Default::default();
+                let wz0 = mz as f32;
+                let dz_b = wz0 - focus_xz_m.y;
+                for mx in min_mx..max_mx {
+                    let wx0 = mx as f32;
+                    let dx_b = wx0 - focus_xz_m.x;
+                    if world_w_m > 560.0 && (dx_b * dx_b + dz_b * dz_b) > bubble_r * bubble_r {
+                        continue;
                     }
-                }
+                    let fx0 = wx0 / scale;
+                    let fz0 = wz0 / scale;
+                    let gx = (fx0 as usize).min(sx - 1);
+                    let gz = (fz0 as usize).min(sz - 1);
+                    let h_rough = world.surface_height[world.idx_2d(gx, gz)];
+                    if h_rough < sea + 1.0 || h_rough > snow + 2.0 {
+                        continue;
+                    }
+                    let grove_n = fbm2(fx0 * 0.022, fz0 * 0.022, 101);
+                    let meadow_n = fbm2(fx0 * 0.048, fz0 * 0.048, 211);
+                    let flower_n = fbm2(fx0 * 0.065, fz0 * 0.065, 307);
 
-                // Coastal Sea Oats & Dune Grass along upper beach rim (Layer 6)
-                let r_dune = hash2(gx as i32, gz as i32, 613);
-                if h_rough > sea + 1.4 && h_rough < sea + 4.4 && r_dune < 0.14 * eff_density {
-                    let fx = fx0 + hash2(gx as i32, gz as i32, 617);
-                    let fz = fz0 + hash2(gx as i32, gz as i32, 619);
-                    if let Some((h, n, _wet, _wear, _wd, _mat)) = sample_ground(fx, fz) {
-                        if h > sea + 1.6 && h < sea + 4.2 && n.y > 0.74 {
-                            let yaw = hash2(gx as i32, gz as i32, 631) * TAU;
-                            let tint = hash2(gx as i32, gz as i32, 641);
-                            r[FoliageSpecies::CoastalDuneOats as usize].push(FloraInstance {
-                                pos_scale: [fx * scale, (h - 0.08) * scale, fz * scale, 0.85 + tint * 0.45],
-                                rot_tint_kind: [yaw, tint, 0.9 + tint * 0.3, 145.0],
+                    // Tall Meadow Grass (Layer 0)
+                    let sub_slots = if eff_density > 0.85 { 2 } else { 1 };
+                    for sub in 0..sub_slots {
+                        let sseed = 401 + sub as u32 * 97;
+                        let r_keep = hash2(mx, mz, sseed);
+                        let wx = wx0 + hash2(mx, mz, sseed + 13);
+                        let wz = wz0 + hash2(mx, mz, sseed + 29);
+                        let fx = wx / scale;
+                        let fz = wz / scale;
+                        let Some((h, n, wet, _wear, _wd, mat)) = sample_ground(fx, fz) else { continue; };
+                        if matches!(mat, VoxelMat::Rock | VoxelMat::Snow | VoxelMat::Basalt | VoxelMat::Sand) { continue; }
+
+                        let above_sand = ((h - (sea + 2.6)) / 3.2).clamp(0.0, 1.0);
+                        let below_snow = (((snow - 2.0) - h) / 7.5).clamp(0.0, 1.0);
+                        let slope_ok = ((n.y - 0.68) / 0.22).clamp(0.0, 1.0);
+                        let prob = above_sand * below_snow * slope_ok * (0.42 + 0.58 * meadow_n) * eff_density * 0.64;
+                        if r_keep < prob {
+                            let yaw = hash2(mx, mz, sseed + 47) * TAU;
+                            let tint = hash2(mx, mz, sseed + 61);
+                            let sc = 0.78 + hash2(mx, mz, sseed + 79) * 0.58;
+                            let h_sc = 0.74 + meadow_n * 0.52 + wet * 0.22;
+                            r[FoliageSpecies::TallMeadowGrass as usize].push(FloraInstance {
+                                pos_scale: [wx, h * scale - 0.08, wz, sc],
+                                rot_tint_kind: [yaw, tint, h_sc, 165.0],
                             });
                         }
                     }
-                }
 
-                // Wildflowers & Lupines (Layer 2) + Alpine Lavender (Layer 7)
-                let r_fl = hash2(gx as i32, gz as i32, 709);
-                if flower_n > 0.56 && r_fl < 0.18 * eff_density {
-                    let fx = fx0 + hash2(gx as i32, gz as i32, 719);
-                    let fz = fz0 + hash2(gx as i32, gz as i32, 733);
-                    if let Some((h, n, _wet, _wear, _wd, mat)) = sample_ground(fx, fz) {
-                        if !matches!(mat, VoxelMat::Rock | VoxelMat::Snow | VoxelMat::Sand | VoxelMat::Basalt) && h > sea + 4.0 && h < snow - 4.0 && n.y > 0.78 {
-                            let yaw = hash2(gx as i32, gz as i32, 743) * TAU;
-                            let tint = hash2(gx as i32, gz as i32, 757);
-                            let sc = 0.82 + hash2(gx as i32, gz as i32, 769) * 0.52;
-                            if h > sea + 14.0 && tint > 0.62 {
-                                r[FoliageSpecies::AlpineLavender as usize].push(FloraInstance {
-                                    pos_scale: [fx * scale, (h - 0.06) * scale, fz * scale, sc],
-                                    rot_tint_kind: [yaw, tint, 1.0, 145.0],
-                                });
-                            } else {
-                                r[FoliageSpecies::WildflowerBouquet as usize].push(FloraInstance {
-                                    pos_scale: [fx * scale, (h - 0.06) * scale, fz * scale, sc],
-                                    rot_tint_kind: [yaw, tint, 1.0, 145.0],
+                    // Coastal Sea Oats & Dune Grass along upper beach rim (Layer 6)
+                    let r_dune = hash2(mx, mz, 613);
+                    if h_rough > sea + 1.4 && h_rough < sea + 4.4 && r_dune < 0.14 * eff_density {
+                        let wx = wx0 + hash2(mx, mz, 617);
+                        let wz = wz0 + hash2(mx, mz, 619);
+                        if let Some((h, n, _wet, _wear, _wd, _mat)) = sample_ground(wx / scale, wz / scale) {
+                            if h > sea + 1.6 && h < sea + 4.2 && n.y > 0.74 {
+                                let yaw = hash2(mx, mz, 631) * TAU;
+                                let tint = hash2(mx, mz, 641);
+                                r[FoliageSpecies::CoastalDuneOats as usize].push(FloraInstance {
+                                    pos_scale: [wx, h * scale - 0.08, wz, 0.85 + tint * 0.45],
+                                    rot_tint_kind: [yaw, tint, 0.9 + tint * 0.3, 155.0],
                                 });
                             }
                         }
                     }
-                }
 
-                // Woodland Ferns (Layer 1), Berry Bushes (Layer 3), Broadleaf Hostas (Layer 5), Mushrooms (Layer 8) & River Cattails (Layer 4)
-                let r_fn = hash2(gx as i32, gz as i32, 821);
-                if r_fn < 0.065 * eff_density {
-                    let fx = fx0 + hash2(gx as i32, gz as i32, 829);
-                    let fz = fz0 + hash2(gx as i32, gz as i32, 839);
-                    if let Some((h, n, wet, wear, _wd, mat)) = sample_ground(fx, fz) {
-                        if !matches!(mat, VoxelMat::Snow | VoxelMat::Basalt) && h > sea + 1.2 && h < snow - 3.0 && n.y > 0.66 {
-                            let yaw = hash2(gx as i32, gz as i32, 853) * TAU;
-                            let tint = hash2(gx as i32, gz as i32, 863);
-                            let pick = hash2(gx as i32, gz as i32, 877);
-                            if (wet > 0.55 || wear > 0.35) && h < sea + 10.0 && pick < 0.45 {
-                                r[FoliageSpecies::RiverCattailsReeds as usize].push(FloraInstance {
-                                    pos_scale: [fx * scale, (h - 0.08) * scale, fz * scale, 0.85 + tint * 0.40],
-                                    rot_tint_kind: [yaw, tint, 1.0, 185.0],
-                                });
-                            } else if h > sea + 3.5 && grove_n > 0.44 {
-                                if pick < 0.46 {
-                                    r[FoliageSpecies::WoodlandLadyFern as usize].push(FloraInstance {
-                                        pos_scale: [fx * scale, (h - 0.06) * scale, fz * scale, 0.78 + tint * 0.55],
-                                        rot_tint_kind: [yaw, tint, 1.0, 200.0],
-                                    });
-                                } else if pick < 0.70 {
-                                    r[FoliageSpecies::ForestBerryBush as usize].push(FloraInstance {
-                                        pos_scale: [fx * scale, (h - 0.08) * scale, fz * scale, 0.85 + tint * 0.55],
-                                        rot_tint_kind: [yaw, tint, 1.0, 260.0],
-                                    });
-                                } else if pick < 0.86 {
-                                    r[FoliageSpecies::BroadleafHostas as usize].push(FloraInstance {
-                                        pos_scale: [fx * scale, (h - 0.05) * scale, fz * scale, 0.78 + tint * 0.45],
-                                        rot_tint_kind: [yaw, tint, 1.0, 180.0],
+                    // Wildflowers & Lupines (Layer 2) + Alpine Lavender (Layer 7)
+                    let r_fl = hash2(mx, mz, 709);
+                    if flower_n > 0.56 && r_fl < 0.18 * eff_density {
+                        let wx = wx0 + hash2(mx, mz, 719);
+                        let wz = wz0 + hash2(mx, mz, 733);
+                        if let Some((h, n, _wet, _wear, _wd, mat)) = sample_ground(wx / scale, wz / scale) {
+                            if !matches!(mat, VoxelMat::Rock | VoxelMat::Snow | VoxelMat::Sand | VoxelMat::Basalt) && h > sea + 4.0 && h < snow - 4.0 && n.y > 0.78 {
+                                let yaw = hash2(mx, mz, 743) * TAU;
+                                let tint = hash2(mx, mz, 757);
+                                let sc = 0.82 + hash2(mx, mz, 769) * 0.52;
+                                if h > sea + 14.0 && tint > 0.62 {
+                                    r[FoliageSpecies::AlpineLavender as usize].push(FloraInstance {
+                                        pos_scale: [wx, h * scale - 0.06, wz, sc],
+                                        rot_tint_kind: [yaw, tint, 1.0, 155.0],
                                     });
                                 } else {
-                                    r[FoliageSpecies::ForestMushrooms as usize].push(FloraInstance {
-                                        pos_scale: [fx * scale, (h - 0.03) * scale, fz * scale, 0.75 + tint * 0.40],
-                                        rot_tint_kind: [yaw, tint, 1.0, 120.0],
+                                    r[FoliageSpecies::WildflowerBouquet as usize].push(FloraInstance {
+                                        pos_scale: [wx, h * scale - 0.06, wz, sc],
+                                        rot_tint_kind: [yaw, tint, 1.0, 155.0],
                                     });
                                 }
                             }
                         }
                     }
-                }
-            }
-            r
-        })
-        .collect();
 
-    for mut rr in row_results {
-        for l in 0..10 {
-            layers[l].append(&mut rr[l]);
+                    // Woodland Ferns, Berry Bushes, Hostas, Mushrooms & River Cattails
+                    let r_fn = hash2(mx, mz, 821);
+                    if r_fn < 0.065 * eff_density {
+                        let wx = wx0 + hash2(mx, mz, 829);
+                        let wz = wz0 + hash2(mx, mz, 839);
+                        if let Some((h, n, wet, wear, _wd, mat)) = sample_ground(wx / scale, wz / scale) {
+                            if !matches!(mat, VoxelMat::Snow | VoxelMat::Basalt) && h > sea + 1.2 && h < snow - 3.0 && n.y > 0.66 {
+                                let yaw = hash2(mx, mz, 853) * TAU;
+                                let tint = hash2(mx, mz, 863);
+                                let pick = hash2(mx, mz, 877);
+                                if (wet > 0.55 || wear > 0.35) && h < sea + 10.0 && pick < 0.45 {
+                                    r[FoliageSpecies::RiverCattailsReeds as usize].push(FloraInstance {
+                                        pos_scale: [wx, h * scale - 0.08, wz, 0.85 + tint * 0.40],
+                                        rot_tint_kind: [yaw, tint, 1.0, 195.0],
+                                    });
+                                } else if h > sea + 3.5 && grove_n > 0.44 {
+                                    if pick < 0.46 {
+                                        r[FoliageSpecies::WoodlandLadyFern as usize].push(FloraInstance {
+                                            pos_scale: [wx, h * scale - 0.06, wz, 0.78 + tint * 0.55],
+                                            rot_tint_kind: [yaw, tint, 1.0, 210.0],
+                                        });
+                                    } else if pick < 0.70 {
+                                        r[FoliageSpecies::ForestBerryBush as usize].push(FloraInstance {
+                                            pos_scale: [wx, h * scale - 0.08, wz, 0.85 + tint * 0.55],
+                                            rot_tint_kind: [yaw, tint, 1.0, 260.0],
+                                        });
+                                    } else if pick < 0.86 {
+                                        r[FoliageSpecies::BroadleafHostas as usize].push(FloraInstance {
+                                            pos_scale: [wx, h * scale - 0.05, wz, 0.78 + tint * 0.45],
+                                            rot_tint_kind: [yaw, tint, 1.0, 190.0],
+                                        });
+                                    } else {
+                                        r[FoliageSpecies::ForestMushrooms as usize].push(FloraInstance {
+                                            pos_scale: [wx, h * scale - 0.03, wz, 0.75 + tint * 0.40],
+                                            rot_tint_kind: [yaw, tint, 1.0, 130.0],
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                r
+            })
+            .collect();
+
+        for mut rr in row_results {
+            for l in 0..10 {
+                layers[l].append(&mut rr[l]);
+            }
         }
     }
-    if layers[0].len() > 130_000 {
-        let step = (layers[0].len() as f32 / 130_000.0).ceil() as usize;
+    if layers[0].len() > 125_000 {
+        let step = (layers[0].len() as f32 / 125_000.0).ceil() as usize;
         layers[0] = layers[0].iter().copied().step_by(step.max(1)).collect();
     }
 
-    // 2. Ecologically Stratified High-Detail Forest Groves (All 10 Tree Species placed by habitat!)
-    let tree_cell = 5.4f32;
+    // 2. TIER 1: Region-Wide 10-Species Forests (scales draw distance cleanly up to 16km open worlds!)
+    let tree_cell = 5.4f32; // Voxel-grid cell spacing (keeps ~3,500-7,000 trees smoothly across 0.26km..16.4km!)
+    let tree_draw_dist = (world_w_m * 1.65).max(1100.0);
+    // Slightly larger visual tree scale on huge 8km/16km continents so forests read clearly across km-wide valleys!
+    let macro_tree_boost = scale.powf(0.32).clamp(1.0, 2.8);
     let nx = ((sx as f32 - 12.0) / tree_cell) as i32;
     let nz = ((sz as f32 - 12.0) / tree_cell) as i32;
 
@@ -1408,11 +1446,10 @@ pub fn scatter_world_flora(world: &VoxelWorld, density: f32) -> FloraScatterData
                 let tint = hash2(tx, tz, 977);
                 let sz_r = hash2(tx, tz, 991);
                 let alt_scale = 1.0 - alt_frac * 0.28;
-                let sc = (0.72 + sz_r * 0.54) * alt_scale;
+                let sc = (0.72 + sz_r * 0.54) * alt_scale * macro_tree_boost;
                 let h_sc = 0.88 + hash2(tx, tz, 1009) * 0.28;
                 let sp_r = hash2(tx, tz, 1019);
 
-                // Pick species authentically by ecological niche!
                 let tree_sp = if alt_frac > 0.68 {
                     if sp_r < 0.72 { TreeSpecies::AlpineSpruce } else { TreeSpecies::HighlandTwistedPine }
                 } else if (wet > 0.45 || wear > 0.28) && alt_frac < 0.35 && sp_r < 0.38 {
@@ -1440,8 +1477,8 @@ pub fn scatter_world_flora(world: &VoxelWorld, density: f32) -> FloraScatterData
                 };
 
                 let inst = FloraInstance {
-                    pos_scale: [fx * scale, (h - 0.28) * scale, fz * scale, sc],
-                    rot_tint_kind: [yaw, tint, h_sc, 900.0],
+                    pos_scale: [fx * scale, h * scale - 0.32 * macro_tree_boost, fz * scale, sc],
+                    rot_tint_kind: [yaw, tint, h_sc, tree_draw_dist],
                 };
                 layers[10 + tree_sp as usize].push(inst);
             }

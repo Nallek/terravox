@@ -261,11 +261,12 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         lit += sss + pal.sun_color.rgb * (albedo * rim + vec3<f32>(leaf_spec));
     }
 
-    // Matching regional atmospheric aerial perspective
-    let fog_density = frame.style_params.y;
-    let fog_dist = max(dist - 155.0, 0.0);
-    let height_fog = exp(-max(pos.y - frame.sun_dir.w, 0.0) * 0.020);
-    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * (0.62 + 0.68 * height_fog)), 0.0, 0.85);
+    // Matching regional atmospheric aerial perspective (crystal-clear up to 16km+ worlds!)
+    let v_scale = max(frame.world_info.w, 1.0);
+    let fog_density = frame.style_params.y / v_scale;
+    let fog_dist = max(dist - 190.0 * v_scale, 0.0);
+    let height_fog = exp(-max(pos.y - frame.sun_dir.w, 0.0) * (0.022 / v_scale));
+    let fog_f = clamp(1.0 - exp(-fog_dist * fog_density * (0.58 + 0.62 * height_fog)), 0.0, 0.78);
     let sun_scatter = pow(max(dot(-view_dir, sun_dir), 0.0), 5.0);
     let fog_col = mix(pal.sky_horizon.rgb, pal.sun_color.rgb * 0.55, sun_scatter * 0.28);
     lit = mix(lit, fog_col, fog_f);

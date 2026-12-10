@@ -248,10 +248,14 @@ pub fn build_studio_ui(
                         ui_state.panel_collapsed = !ui_state.panel_collapsed;
                     }
                     ui.separator();
+                    let km = resolution.size_km();
                     ui.label(
                         RichText::new(format!(
-                            "{:.0} FPS  |  {:.1}k tris  |  Sim: {}",
+                            "{:.0} FPS  |  {:.2}×{:.2} km ({:.1} km²)  |  {:.1}k tris  |  Sim: {}",
                             fps,
+                            km,
+                            km,
+                            km * km,
                             triangles as f32 / 1000.0,
                             sim_steps
                         ))
@@ -458,14 +462,10 @@ pub fn build_studio_ui(
                     ui.heading("World Generator");
                     ui.add_space(4.0);
 
-                    egui::ComboBox::from_label("Voxel Resolution")
+                    egui::ComboBox::from_label("World Scale / Size")
                         .selected_text(resolution.label())
                         .show_ui(ui, |ui| {
-                            for res in [
-                                WorldResolution::Fast256,
-                                WorldResolution::Region384,
-                                WorldResolution::Epic512,
-                            ] {
+                            for res in WorldResolution::ALL {
                                 if ui.selectable_label(resolution == res, res.label()).clicked()
                                     && resolution != res
                                 {
@@ -473,6 +473,17 @@ pub fn build_studio_ui(
                                 }
                             }
                         });
+                    let km = resolution.size_km();
+                    ui.label(
+                        RichText::new(format!(
+                            "Active region: {:.2} × {:.2} km ({:.2} km²) • Frustum Culled + 3-Tier Chunk LOD",
+                            km,
+                            km,
+                            km * km
+                        ))
+                        .size(11.0)
+                        .color(Color32::from_rgb(120, 220, 235)),
+                    );
 
                     egui::ComboBox::from_label("World Preset")
                         .selected_text(world_gen.preset.name())
@@ -673,8 +684,26 @@ pub fn build_studio_ui(
 
                     ui.separator();
                     ui.label(
-                        RichText::new(format!("Water Springs / Rivers ({})", physics.springs.len()))
-                            .strong(),
+                        RichText::new(format!("Water Sources / Springs ({})", physics.springs.len()))
+                            .strong()
+                            .color(Color32::from_rgb(110, 226, 250)),
+                    );
+                    ui.checkbox(
+                        &mut physics.flow_only_no_erosion,
+                        RichText::new("Flow-Only Water Sources (No Terrain Erosion)")
+                            .strong()
+                            .color(Color32::from_rgb(125, 240, 200)),
+                    )
+                    .on_hover_text(
+                        "Water sources simulate realistic gravity flow to form elevated lakes, winding streams, and cascading waterfalls with ZERO terrain carving!",
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut physics.spring_flow_rate, 0.25..=4.5)
+                            .text("Source Flow Rate"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut physics.spring_radius, 1.5..=8.0)
+                            .text("Source Radius"),
                     );
                     ui.horizontal(|ui| {
                         if ui.button("Auto Mountain Springs").clicked() {
@@ -684,10 +713,24 @@ pub fn build_studio_ui(
                             actions.clear_springs = true;
                         }
                     });
+                    let spawn_btn = egui::Button::new(
+                        RichText::new("Spawn Non-Eroding Water Source (Click Terrain)")
+                            .strong()
+                            .size(12.0),
+                    )
+                    .min_size(EguiVec2::new(ui.available_width(), 28.0))
+                    .fill(Color32::from_rgb(24, 136, 168));
+                    if ui.add(spawn_btn).clicked() {
+                        physics.flow_only_no_erosion = true;
+                        ui_state.tool = InteractionTool::PlaceSpring;
+                        ui_state.status_message =
+                            "Click any mountain basin or cliff to spawn a non-eroding water source (elevated lakes, streams & waterfalls)!".to_string();
+                    }
                     if ui
-                        .button("Click Terrain to Place Spring...")
+                        .button("Click Terrain to Place Erosive River Spring...")
                         .clicked()
                     {
+                        physics.flow_only_no_erosion = false;
                         ui_state.tool = InteractionTool::PlaceSpring;
                     }
                 }
